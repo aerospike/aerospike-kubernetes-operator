@@ -9008,6 +9008,16 @@ spec:
                         - Local
                         - Cluster
                         type: string
+                      ipFamilyPolicy:
+                        description: |-
+                          IPFamilyPolicy of the load balancer Service. Defaults to SingleStack. PreferDualStack adds IPv6 on a
+                          dual-stack K8s cluster, where the cloud load balancer supports it; RequireDualStack also rejects a
+                          single-stack one.
+                        enum:
+                        - SingleStack
+                        - PreferDualStack
+                        - RequireDualStack
+                        type: string
                       loadBalancerSourceRanges:
                         items:
                           type: string
@@ -15367,12 +15377,12 @@ spec:
                       - ""
                       type: string
                     hostExternalIP:
-                      description: HostExternalIP of the K8s host this pod is scheduled
-                        on.
+                      description: HostExternalIP is the primary external IP of the
+                        K8s host this pod is scheduled on.
                       type: string
                     hostInternalIP:
-                      description: HostInternalIP of the K8s host this pod is scheduled
-                        on.
+                      description: HostInternalIP is the primary internal IP of the
+                        K8s host this pod is scheduled on.
                       type: string
                     image:
                       description: Image is the Aerospike image this pod is running.
@@ -15400,7 +15410,7 @@ spec:
                       format: int32
                       type: integer
                     podIP:
-                      description: PodIP in the K8s network.
+                      description: PodIP is the pod's primary IP in the K8s network.
                       type: string
                     podPort:
                       description: PodPort is the port K8s internal Aerospike clients
@@ -18978,6 +18988,16 @@ spec:
                         enum:
                         - Local
                         - Cluster
+                        type: string
+                      ipFamilyPolicy:
+                        description: |-
+                          IPFamilyPolicy of the load balancer Service. Defaults to SingleStack. PreferDualStack adds IPv6 on a
+                          dual-stack K8s cluster, where the cloud load balancer supports it; RequireDualStack also rejects a
+                          single-stack one.
+                        enum:
+                        - SingleStack
+                        - PreferDualStack
+                        - RequireDualStack
                         type: string
                       loadBalancerSourceRanges:
                         items:
