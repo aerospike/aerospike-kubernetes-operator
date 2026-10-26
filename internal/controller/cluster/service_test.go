@@ -239,3 +239,142 @@ func nlbTestService(name string) *corev1.Service {
 		},
 	}
 }
+
+func setAdvertiseIPv6(aeroCluster *asdbv1.AerospikeCluster, advertise bool) {
+	// The test fixture's rack and spec configs share one map.
+	aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyService].(map[string]any)[asdbv1.ConfKeyAdvertiseIPv6] = advertise
+}
+
+// TestCreatePodServiceIPFamilyPolicy verifies the ipFamilyPolicy a new per-pod Service is created with.
+// The update path's policy rules are covered by TestIsIPFamilyPolicyUpdated.
+func TestCreatePodServiceIPFamilyPolicy(t *testing.T) {
+	const podName = "test-cluster-1-0"
+
+	tests := []struct {
+		want          *corev1.IPFamilyPolicy
+		name          string
+		advertiseIPv6 bool
+	}{
+		{name: "flag off: policy unset", want: nil},
+		{name: "flag on: PreferDualStack", advertiseIPv6: true, want: ptr.To(corev1.IPFamilyPolicyPreferDualStack)},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			aeroCluster := newTestAerospikeCluster(namespace, clusterName)
+			setAdvertiseIPv6(aeroCluster, tt.advertiseIPv6)
+
+			r := newTestReconciler(t, aeroCluster, &interceptor.Funcs{})
+			r.Recorder = record.NewFakeRecorder(10)
+
+			require.NoError(t, r.createOrUpdatePodService(context.Background(), podName, namespace))
+
+			svc := &corev1.Service{}
+			require.NoError(t, r.Get(context.Background(), types.NamespacedName{Name: podName, Namespace: namespace}, svc))
+			require.Equal(t, tt.want, svc.Spec.IPFamilyPolicy)
+		})
+	}
+}
+
+// TestReconcileLBServiceIPFamilyPolicy verifies the seeds LoadBalancer Service follows the load balancer's
+// ipFamilyPolicy when it is created and when the policy later changes, and ignores advertise-ipv6.
+func TestReconcileLBServiceIPFamilyPolicy(t *testing.T) {
+	type step struct {
+		want   *corev1.IPFamilyPolicy
+		policy corev1.IPFamilyPolicy
+	}
+
+	// The first step creates the Service, the rest update it.
+	tests := []struct {
+		name          string
+		steps         []step
+		advertiseIPv6 bool
+	}{
+		{
+			name: "created unset, then switched through each policy",
+			steps: []step{
+				{want: nil},
+				{policy: corev1.IPFamilyPolicyPreferDualStack, want: ptr.To(corev1.IPFamilyPolicyPreferDualStack)},
+				{policy: corev1.IPFamilyPolicyRequireDualStack, want: ptr.To(corev1.IPFamilyPolicyRequireDualStack)},
+				{want: ptr.To(corev1.IPFamilyPolicySingleStack)},
+			},
+		},
+		{
+			name:  "created PreferDualStack",
+			steps: []step{{policy: corev1.IPFamilyPolicyPreferDualStack, want: ptr.To(corev1.IPFamilyPolicyPreferDualStack)}},
+		},
+		{
+			name:          "unset with advertise-ipv6",
+			advertiseIPv6: true,
+			steps:         []step{{want: nil}},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			aeroCluster := newTestAerospikeCluster(namespace, clusterName)
+			aeroCluster.UID = "test-uid"
+			aeroCluster.Spec.SeedsFinderServices.LoadBalancer = &asdbv1.LoadBalancerSpec{}
+			setAdvertiseIPv6(aeroCluster, tt.advertiseIPv6)
+
+			r := newTestReconciler(t, aeroCluster, &interceptor.Funcs{})
+			lbName := types.NamespacedName{Name: clusterName + "-lb", Namespace: namespace}
+
+			for _, s := range tt.steps {
+				aeroCluster.Spec.SeedsFinderServices.LoadBalancer.IPFamilyPolicy = s.policy
+
+				require.NoError(t, r.reconcileSTSLoadBalancerSvc(t.Context()))
+
+				svc := &corev1.Service{}
+				require.NoError(t, r.Get(t.Context(), lbName, svc))
+				require.Equal(t, s.want, svc.Spec.IPFamilyPolicy, "ipFamilyPolicy %q", s.policy)
+			}
+		})
+	}
+}
+
+// TestIsIPFamilyPolicyUpdated verifies the policy follows advertise-ipv6 and is only reported as changed
+// when it differs.
+func TestIsIPFamilyPolicyUpdated(t *testing.T) {
+	tests := []struct {
+		existing      *corev1.IPFamilyPolicy
+		wantPolicy    *corev1.IPFamilyPolicy
+		name          string
+		advertiseIPv6 bool
+		wantChanged   bool
+	}{
+		{name: "unset, flag off: unchanged", wantPolicy: nil},
+		{
+			name: "unset, flag on: PreferDualStack", advertiseIPv6: true, wantChanged: true,
+			wantPolicy: ptr.To(corev1.IPFamilyPolicyPreferDualStack),
+		},
+		{
+			name:       "SingleStack, flag off: unchanged",
+			existing:   ptr.To(corev1.IPFamilyPolicySingleStack),
+			wantPolicy: ptr.To(corev1.IPFamilyPolicySingleStack),
+		},
+		{
+			name: "PreferDualStack, flag on: unchanged", advertiseIPv6: true,
+			existing:   ptr.To(corev1.IPFamilyPolicyPreferDualStack),
+			wantPolicy: ptr.To(corev1.IPFamilyPolicyPreferDualStack),
+		},
+		{
+			name: "PreferDualStack, flag off: SingleStack", wantChanged: true,
+			existing:   ptr.To(corev1.IPFamilyPolicyPreferDualStack),
+			wantPolicy: ptr.To(corev1.IPFamilyPolicySingleStack),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			aeroCluster := newTestAerospikeCluster(namespace, clusterName)
+			setAdvertiseIPv6(aeroCluster, tt.advertiseIPv6)
+
+			r := &SingleClusterReconciler{aeroCluster: aeroCluster}
+			svc := &corev1.Service{Spec: corev1.ServiceSpec{IPFamilyPolicy: tt.existing}}
+
+			require.Equal(t, tt.wantChanged, isIPFamilyPolicyUpdated(svc, r.ipFamilyPolicy()))
+			require.Equal(t, tt.wantPolicy, svc.Spec.IPFamilyPolicy)
+		})
+	}
+}

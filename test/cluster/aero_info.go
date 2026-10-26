@@ -6,6 +6,8 @@ package cluster
 import (
 	goctx "context"
 	"fmt"
+	"net"
+	"strconv"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -20,11 +22,11 @@ import (
 	"github.com/aerospike/aerospike-management-lib/info"
 )
 
-// usesPodNodePort reports whether an endpoint of networkType is reached through the pod's
+// networkTypeUsesNodePort reports whether an endpoint of networkType is reached through the pod's
 // NodePort Service. That Service exists with multiPodPerHost or networkLoadBalancer, and
 // then every host-network endpoint uses the NodePort. Pod and customInterface endpoints
 // always use the container port.
-func usesPodNodePort(aeroCluster *asdbv1.AerospikeCluster, networkType asdbv1.AerospikeNetworkType) bool {
+func networkTypeUsesNodePort(aeroCluster *asdbv1.AerospikeCluster, networkType asdbv1.AerospikeNetworkType) bool {
 	return (asdbv1.GetBool(aeroCluster.Spec.PodSpec.MultiPodPerHost) ||
 		aeroCluster.Spec.AerospikeNetworkPolicy.UsesNetworkLoadBalancer()) &&
 		networkType != asdbv1.AerospikeNetworkTypePod &&
@@ -42,7 +44,7 @@ func newAsConn(
 	tlsName := getServiceTLSName(aeroCluster)
 
 	networkType := asdbv1.AerospikeNetworkType(*defaultNetworkType)
-	if usesPodNodePort(aeroCluster, networkType) {
+	if networkTypeUsesNodePort(aeroCluster, networkType) {
 		svc, err := getServiceForPod(pod, k8sClient)
 		if err != nil {
 			return nil, err
@@ -230,7 +232,7 @@ func newHostConn(
 		return nil, err
 	}
 
-	host := fmt.Sprintf("%s:%d", asConn.AerospikeHostName, asConn.AerospikePort)
+	host := net.JoinHostPort(asConn.AerospikeHostName, strconv.Itoa(asConn.AerospikePort))
 
 	return deployment.NewHostConn(log, host, asConn), nil
 }

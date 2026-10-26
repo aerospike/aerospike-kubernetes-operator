@@ -246,14 +246,6 @@ func (acv *AerospikeClusterCustomValidator) ValidateUpdate(_ context.Context,
 		return warnings, vErr
 	}
 
-	if err := validateEnableDynamicConfigUpdate(aerospikeCluster); err != nil {
-		return warnings, err
-	}
-
-	if err := validateNLBInitVersion(aerospikeCluster); err != nil {
-		return warnings, err
-	}
-
 	if err := validateImageUpdate(oldObject.Spec.Image, aerospikeCluster.Spec.Image); err != nil {
 		return warnings, err
 	}
@@ -476,37 +468,9 @@ func validate(aslog logr.Logger, cluster *asdbv1.AerospikeCluster) (admission.Wa
 		)
 	}
 
-	initVersion, err := asdbv1.GetImageVersion(asdbv1.GetAerospikeInitContainerImage(cluster))
+	err = validateInitVersionGatedFeatures(cluster)
 	if err != nil {
 		return warnings, err
-	}
-
-	if asdbv1.GetBool(cluster.Spec.EnableDynamicConfigUpdate) {
-		below, belowErr := isInitVersionBelow(initVersion, minInitVersionForDynamicConf)
-		if belowErr != nil {
-			return warnings, belowErr
-		}
-
-		if below {
-			return warnings, fmt.Errorf("cannot set enableDynamicConfigUpdate flag, init container version is less"+
-				" than %s. Please visit https://aerospike.com/docs/cloud/kubernetes/operator/Cluster-configuration-settings#spec"+
-				" for more details about enableDynamicConfigUpdate flag",
-				minInitVersionForDynamicConf)
-		}
-	}
-
-	// Only init containers from minInitVersionForNLB onwards can advertise the load balancer
-	// address with the per-pod NodePort.
-	if cluster.Spec.AerospikeNetworkPolicy.UsesNetworkLoadBalancer() {
-		below, belowErr := isInitVersionBelow(initVersion, minInitVersionForNLB)
-		if belowErr != nil {
-			return warnings, belowErr
-		}
-
-		if below {
-			return warnings, fmt.Errorf("cannot use 'networkLoadBalancer' network type, init container version %s"+
-				" is less than %s", initVersion, minInitVersionForNLB)
-		}
 	}
 
 	err = validateOperation(cluster)
@@ -1414,6 +1378,7 @@ func validateRackConfig(aslog logr.Logger, cluster *asdbv1.AerospikeCluster,
 
 	rackMap := map[int]bool{}
 	migrateFillDelaySet := sets.Set[uint32]{}
+	advertiseIPv6Set := sets.Set[bool]{}
 
 	var racksBlockedFromRoster int
 
@@ -1502,6 +1467,8 @@ func validateRackConfig(aslog logr.Logger, cluster *asdbv1.AerospikeCluster,
 
 		migrateFillDelaySet.Insert(uint32(migrateFillDelay)) //nolint:gosec // migrate-fill-delay is bounded by uint32 range
 
+		advertiseIPv6Set.Insert(asdbv1.GetAdvertiseIPv6(&rack.AerospikeConfig))
+
 		if asdbv1.GetBool(rack.ForceBlockFromRoster) {
 			racksBlockedFromRoster++
 		}
@@ -1514,6 +1481,11 @@ func validateRackConfig(aslog logr.Logger, cluster *asdbv1.AerospikeCluster,
 	// If len of migrateFillDelaySet is more than 1, it means that different migrate-fill-delay is set across racks
 	if migrateFillDelaySet.Len() > 1 {
 		return warnings, fmt.Errorf("migrate-fill-delay value should be same across all racks")
+	}
+
+	// A mixed value would advertise IPv6 from some nodes only, leaving IPv6 clients a partial cluster.
+	if advertiseIPv6Set.Len() > 1 {
+		return warnings, fmt.Errorf("advertise-ipv6 value should be same across all racks")
 	}
 
 	// Validate batch upgrade/restart param
@@ -2898,79 +2870,112 @@ func validateMaxUnavailable(cluster *asdbv1.AerospikeCluster) (admission.Warning
 	return warnings, nil
 }
 
-func validateEnableDynamicConfigUpdate(cluster *asdbv1.AerospikeCluster) error {
-	if !asdbv1.GetBool(cluster.Spec.EnableDynamicConfigUpdate) {
-		return nil
-	}
+// initVersionGatedFeature is a feature that the init container implements, so it needs a minimum init version.
+type initVersionGatedFeature struct {
+	isEnabled  func(cluster *asdbv1.AerospikeCluster) bool
+	name       string // used in error messages
+	minVersion string
+	docURL     string // optional, added to error messages
+}
 
-	_, below, err := isMinRunningInitVersionBelow(cluster.Status.Pods, minInitVersionForDynamicConf)
+// initVersionGatedFeatures lists every feature gated on the init container version.
+// Add an entry here to gate a new one.
+var initVersionGatedFeatures = []initVersionGatedFeature{
+	{
+		name:       "enableDynamicConfigUpdate flag",
+		minVersion: minInitVersionForDynamicConf,
+		docURL:     "https://aerospike.com/docs/cloud/kubernetes/operator/Cluster-configuration-settings#spec",
+		isEnabled: func(cluster *asdbv1.AerospikeCluster) bool {
+			return asdbv1.GetBool(cluster.Spec.EnableDynamicConfigUpdate)
+		},
+	},
+	{
+		name:       "'networkLoadBalancer' network type",
+		minVersion: minInitVersionForNLB,
+		isEnabled: func(cluster *asdbv1.AerospikeCluster) bool {
+			return cluster.Spec.AerospikeNetworkPolicy.UsesNetworkLoadBalancer()
+		},
+	},
+	{
+		name:       "advertise-ipv6",
+		minVersion: minInitVersionForIPv6,
+		isEnabled:  asdbv1.IsAdvertiseIPv6Enabled,
+	},
+}
+
+// validateInitVersionGatedFeatures checks each feature the cluster uses against the spec init image and
+// the running pods' init images, as a warm restart reuses the akoinit binary already in the pod.
+func validateInitVersionGatedFeatures(cluster *asdbv1.AerospikeCluster) error {
+	specInitVersion, err := asdbv1.GetImageVersion(asdbv1.GetAerospikeInitContainerImage(cluster))
 	if err != nil {
 		return err
 	}
 
-	if below {
-		return fmt.Errorf("cannot enable enableDynamicConfigUpdate flag, some init containers are running version less"+
-			" than %s. Please visit https://aerospike.com/docs/cloud/kubernetes/operator/Cluster-configuration-settings#spec"+
-			" for more details about enableDynamicConfigUpdate flag",
-			minInitVersionForDynamicConf)
+	var (
+		minRunningInitVersion string
+		lessThan              bool
+	)
+
+	for idx := range initVersionGatedFeatures {
+		feature := &initVersionGatedFeatures[idx]
+		if !feature.isEnabled(cluster) {
+			continue
+		}
+
+		lessThan, err = isInitVersionLessThan(specInitVersion, feature.minVersion)
+		if err != nil {
+			return err
+		}
+
+		if lessThan {
+			return feature.newError(fmt.Sprintf("init container version %s is less than %s",
+				specInitVersion, feature.minVersion))
+		}
+
+		// No running pods on create.
+		if len(cluster.Status.Pods) == 0 {
+			continue
+		}
+
+		if minRunningInitVersion == "" {
+			if minRunningInitVersion, err = getMinRunningInitVersion(cluster.Status.Pods); err != nil {
+				return err
+			}
+		}
+
+		lessThan, err = isInitVersionLessThan(minRunningInitVersion, feature.minVersion)
+		if err != nil {
+			return err
+		}
+
+		if lessThan {
+			return feature.newError(fmt.Sprintf("some pods are running init container version %s, which is less than %s."+
+				" Upgrade the init container image and let the pods restart first",
+				minRunningInitVersion, feature.minVersion))
+		}
 	}
 
 	return nil
 }
 
-// validateNLBInitVersion checks the init version the running pods use. Switching to
-// networkLoadBalancer warm-restarts pods, which regenerates aerospike.conf with the akoinit
-// binary already in each pod. An older binary does not know networkLoadBalancer and would
-// advertise the pod address instead, so every running pod must already be on minInitVersionForNLB.
-func validateNLBInitVersion(cluster *asdbv1.AerospikeCluster) error {
-	if !cluster.Spec.AerospikeNetworkPolicy.UsesNetworkLoadBalancer() {
-		return nil
+// newError reports that the cluster uses the feature with too old an init container.
+func (feature *initVersionGatedFeature) newError(reason string) error {
+	if feature.docURL == "" {
+		return fmt.Errorf("cannot use %s, %s", feature.name, reason)
 	}
 
-	minInitVersion, below, err := isMinRunningInitVersionBelow(cluster.Status.Pods, minInitVersionForNLB)
-	if err != nil {
-		return err
-	}
-
-	if below {
-		return fmt.Errorf("cannot use 'networkLoadBalancer' network type, some pods are running init container"+
-			" version %s, which is less than %s. Upgrade the init container image and let the pods restart"+
-			" before enabling networkLoadBalancer", minInitVersion, minInitVersionForNLB)
-	}
-
-	return nil
+	return fmt.Errorf("cannot use %s, %s. Please visit %s for more details about %s",
+		feature.name, reason, feature.docURL, feature.name)
 }
 
-// isInitVersionBelow reports whether initVersion is lower than minVersion.
-func isInitVersionBelow(initVersion, minVersion string) (bool, error) {
+// isInitVersionLessThan reports whether initVersion is less than minVersion.
+func isInitVersionLessThan(initVersion, minVersion string) (bool, error) {
 	val, err := lib.CompareVersions(initVersion, minVersion)
 	if err != nil {
 		return false, fmt.Errorf("failed to check init image version: %v", err)
 	}
 
 	return val < 0, nil
-}
-
-// isMinRunningInitVersionBelow returns the lowest init version among the running pods and
-// whether it is lower than minVersion. With no pods there is nothing to check, so it returns false.
-func isMinRunningInitVersionBelow(
-	pods map[string]asdbv1.AerospikePodStatus, minVersion string,
-) (minInitVersion string, below bool, err error) {
-	if len(pods) == 0 {
-		return "", false, nil
-	}
-
-	minInitVersion, err = getMinRunningInitVersion(pods)
-	if err != nil {
-		return "", false, err
-	}
-
-	val, err := lib.CompareVersions(minInitVersion, minVersion)
-	if err != nil {
-		return "", false, fmt.Errorf("failed to check image version: %v", err)
-	}
-
-	return minInitVersion, val < 0, nil
 }
 
 func validateOperationUpdate(oldSpec, newSpec *asdbv1.AerospikeClusterSpec,

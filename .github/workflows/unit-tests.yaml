@@ -7,14 +7,14 @@ on:
     paths:
       - 'pkg/**'
       - 'internal/**'
-      - '.github/workflows/pkg-unit-tests.yaml'
+      - '.github/workflows/unit-tests.yaml'
   pull_request:
     branches:
       - master
     paths:
       - 'pkg/**'
       - 'internal/**'
-      - '.github/workflows/pkg-unit-tests.yaml'
+      - '.github/workflows/unit-tests.yaml'
 
 jobs:
   run-unit-tests:
