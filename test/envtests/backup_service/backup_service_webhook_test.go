@@ -89,6 +89,44 @@ var _ = Describe("AerospikeBackupService validation", func() {
 				)
 			})
 		})
+
+		Context("service.backup.backup-mode", func() {
+			Context("positive", func() {
+				It("accepts backup-mode server", func() {
+					Expect(envtests.K8sClient.Create(ctx, backupServiceWithServerMode(absNsNm))).To(Succeed())
+				})
+			})
+
+			Context("negative", func() {
+				DescribeTable("rejects a server-mode backup service that cannot run",
+					func(mutate func(*asdbv1beta1.AerospikeBackupService), errSubstrs ...string) {
+						backupService := backupServiceWithServerMode(absNsNm)
+						mutate(backupService)
+
+						err := envtests.K8sClient.Create(ctx, backupService)
+						Expect(err).To(HaveOccurred())
+						envtests.NewStatusErrorMatcher().
+							WithMessageSubstrings(append([]string{testutil.BackupServiceWebhookErrorPrefix},
+								errSubstrs...)...).
+							Validate(err)
+					},
+					Entry("backup service older than the first one with backup-mode",
+						func(b *asdbv1beta1.AerospikeBackupService) {
+							b.Spec.Image = backupconfig.BackupServiceImage
+						},
+						"service.backup.backup-mode needs backup service", "image has 3.7.0"),
+					Entry("backup policy option of the scan mode",
+						func(b *asdbv1beta1.AerospikeBackupService) {
+							config := backupconfig.BackupServiceServerModeConfig()
+							config[asdbv1beta1.BackupPoliciesKey] = map[string]interface{}{
+								backupconfig.DefaultBackupPolicy: map[string]interface{}{"compact": true},
+							}
+							b.Spec.Config = runtime.RawExtension{Raw: backupconfig.MustMarshalConfig(config)}
+						},
+						`backup-mode "server" does not support`, "compact"),
+				)
+			})
+		})
 	})
 
 	Context("Update validation", func() {

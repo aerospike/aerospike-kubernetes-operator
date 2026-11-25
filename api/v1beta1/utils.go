@@ -22,6 +22,10 @@ const BackupSvcNewOnDemandAPIVersion = "3.5.0"
 // not start with a config that has it.
 const BackupSvcHTTPSMinVersion = "3.7.0"
 
+// BackupSvcServerModeMinVersion is the minimum ABS version with service.backup.backup-mode. An older backup service
+// does not know the field.
+const BackupSvcServerModeMinVersion = "3.8.0"
+
 func ValidateBackupSvcVersion(image string) (string, error) {
 	version, err := asdbv1.GetImageVersion(image)
 	if err != nil {
