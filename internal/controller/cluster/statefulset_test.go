@@ -351,6 +351,12 @@ func TestPreviewFeaturesArgs(t *testing.T) {
 			want:     []string{"--preview", asdbv1.PreviewFeatureIndexCheckpoint},
 		},
 		{
+			name:     "two known features are comma joined, sorted",
+			features: []string{asdbv1.PreviewFeatureIndexCheckpoint, asdbv1.PreviewFeatureBackupRestore},
+			want: []string{"--preview",
+				asdbv1.PreviewFeatureBackupRestore + "," + asdbv1.PreviewFeatureIndexCheckpoint},
+		},
+		{
 			name:     "multiple features are comma joined, sorted",
 			features: []string{asdbv1.PreviewFeatureIndexCheckpoint, "another-feature"},
 			want:     []string{"--preview", "another-feature," + asdbv1.PreviewFeatureIndexCheckpoint},
