@@ -143,7 +143,7 @@ func (r *SingleClusterReconciler) reconcileRoles(
 	roleReconcileCmds := make([]aerospikeAccessControlReconcileCmd, 0, len(rolesToDrop)+len(desired))
 
 	for _, roleToDrop := range rolesToDrop {
-		if _, ok := asdbv1.PredefinedRoles[roleToDrop]; !ok {
+		if !asdbv1.IsPredefinedRole(roleToDrop, r.aeroCluster.Spec.PreviewFeatures) {
 			// Not a predefined role and can be dropped.
 			roleReconcileCmds = append(
 				roleReconcileCmds, aerospikeRoleDrop{name: roleToDrop},
