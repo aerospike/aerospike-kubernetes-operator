@@ -239,3 +239,115 @@ var _ = Describe("AerospikeRestore config webhook validation", func() {
 		})
 	})
 })
+
+var _ = Describe("AerospikeRestore policy.mode webhook validation", Ordered, func() {
+	ctx := context.TODO()
+
+	var (
+		restoreNsNm types.NamespacedName
+		// backup service with backup-mode server
+		serverAbsNsNm types.NamespacedName
+		// backup service with the default backup-mode scan
+		scanAbsNsNm types.NamespacedName
+	)
+
+	BeforeAll(func() {
+		serverAbsNsNm = uniqueNamespacedName("server-mode-abs")
+		Expect(backupconfig.CreateStubBackupServiceWithSpec(ctx, envtests.K8sClient, serverAbsNsNm,
+			backupconfig.BackupServiceServerModeImage, backupconfig.BackupServiceServerModeConfig(), nil),
+		).To(Succeed())
+
+		scanAbsNsNm = uniqueNamespacedName("scan-mode-abs")
+		Expect(backupconfig.CreateStubBackupService(ctx, envtests.K8sClient, scanAbsNsNm, nil)).To(Succeed())
+	})
+
+	AfterAll(func() {
+		backupconfig.DeleteStubBackupService(ctx, envtests.K8sClient, serverAbsNsNm)
+		backupconfig.DeleteStubBackupService(ctx, envtests.K8sClient, scanAbsNsNm)
+	})
+
+	BeforeEach(func() {
+		restoreNsNm = uniqueNamespacedName("restore-mode")
+	})
+
+	AfterEach(func() {
+		deleteRestore(ctx, restoreNsNm)
+	})
+
+	Context("Deploy validation", func() {
+		Context("backup-mode server", func() {
+			Context("positive", func() {
+				DescribeTable("accepts each restore mode",
+					func(mode string) {
+						restore := buildRestoreCR(restoreNsNm, serverAbsNsNm, asdbv1beta1.Full)
+						restore.Spec.Config = runtime.RawExtension{Raw: backupconfig.MustMarshalConfig(
+							serverModeRestoreConfigMap(map[string]interface{}{"mode": mode}))}
+
+						Expect(envtests.K8sClient.Create(ctx, restore)).To(Succeed())
+					},
+					Entry("strict", "strict"),
+					Entry("fuzzy", "fuzzy"),
+				)
+			})
+
+			Context("negative", func() {
+				DescribeTable("rejects a restore the server cannot run",
+					func(mutate func(config map[string]interface{}), errSubstrs ...string) {
+						config := serverModeRestoreConfigMap(map[string]interface{}{"mode": "strict"})
+						mutate(config)
+
+						restore := buildRestoreCR(restoreNsNm, serverAbsNsNm, asdbv1beta1.Full)
+						restore.Spec.Config = runtime.RawExtension{Raw: backupconfig.MustMarshalConfig(config)}
+
+						err := envtests.K8sClient.Create(ctx, restore)
+						Expect(err).To(HaveOccurred())
+						envtests.NewStatusErrorMatcher().
+							WithMessageSubstrings(append([]string{testutil.RestoreWebhookErrorPrefix}, errSubstrs...)...).
+							Validate(err)
+					},
+					Entry("policy without a mode",
+						func(config map[string]interface{}) {
+							config["policy"] = map[string]interface{}{"parallel": 3}
+						},
+						"mode"),
+					Entry("policy option of the scan mode",
+						func(config map[string]interface{}) {
+							config["policy"] = map[string]interface{}{"mode": "strict", "no-generation": true}
+						},
+						`backup-mode "server" does not support`, "no-generation"),
+					Entry("retry-policy on a strict restore",
+						func(config map[string]interface{}) {
+							config["policy"] = map[string]interface{}{
+								"mode":         "strict",
+								"retry-policy": map[string]interface{}{"max-retries": 3},
+							}
+						},
+						"retry-policy"),
+					Entry("source storage that is not S3",
+						func(config map[string]interface{}) {
+							config["source"] = minimalRestoreConfigMap()["source"]
+						},
+						"not S3 storage"),
+				)
+			})
+		})
+
+		Context("backup-mode scan", func() {
+			Context("negative", func() {
+				It("rejects a policy with a mode", func() {
+					config := minimalRestoreConfigMap()
+					config["policy"] = map[string]interface{}{"mode": "strict"}
+
+					restore := buildRestoreCR(restoreNsNm, scanAbsNsNm, asdbv1beta1.Full)
+					restore.Spec.Config = runtime.RawExtension{Raw: backupconfig.MustMarshalConfig(config)}
+
+					err := envtests.K8sClient.Create(ctx, restore)
+					Expect(err).To(HaveOccurred())
+					envtests.NewStatusErrorMatcher().
+						WithMessageSubstrings(testutil.RestoreWebhookErrorPrefix, "mode").
+						Validate(err)
+				})
+			})
+		})
+	})
+})

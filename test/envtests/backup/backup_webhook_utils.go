@@ -44,6 +44,28 @@ func buildBackupCR(backupNsNm, absNsNm types.NamespacedName) *asdbv1beta1.Aerosp
 	}
 }
 
+// buildServerModeBackupCR returns a backup whose routine uses the S3 storage of the server-mode backup service
+// config. mutateRoutine, if not nil, changes the routine before it is marshaled.
+func buildServerModeBackupCR(
+	backupNsNm, absNsNm types.NamespacedName, mutateRoutine func(routine map[string]interface{}),
+) *asdbv1beta1.AerospikeBackup {
+	config := backupconfig.BackupCRConfig(
+		asdbv1beta1.NamePrefix(backupNsNm), backupconfig.DefaultClusterHost, backupconfig.EnvtestRoutineCrons)
+
+	routines := config[asdbv1beta1.BackupRoutinesKey].(map[string]interface{})
+	routine := routines[backupconfig.BuildRoutineNameForBackup(backupNsNm)].(map[string]interface{})
+	routine["storage"] = backupconfig.ServerModeStorage
+
+	if mutateRoutine != nil {
+		mutateRoutine(routine)
+	}
+
+	backup := buildBackupCR(backupNsNm, absNsNm)
+	backup.Spec.Config = runtime.RawExtension{Raw: backupconfig.MustMarshalConfig(config)}
+
+	return backup
+}
+
 func syncBackupStatus(ctx context.Context, backup *asdbv1beta1.AerospikeBackup) error {
 	backup.Status = asdbv1beta1.AerospikeBackupStatus{
 		BackupService: backup.Spec.BackupService,
