@@ -42,8 +42,9 @@ const (
 	RequeueIntervalSeconds10           = 10
 	RequeueIntervalSeconds60           = 60
 
-	WorkDirSubPathSmd = "smd"
-	WorkDirSubPathUsr = "usr"
+	WorkDirSubPathSmd     = "smd"
+	WorkDirSubPathUsr     = "usr"
+	WorkDirSubPathRestore = "restore"
 )
 
 const (
