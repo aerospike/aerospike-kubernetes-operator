@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -1688,7 +1689,8 @@ func (r *SingleClusterReconciler) isRackStorageUpdatedInAeroCluster(
 			// Add different subPath volume mounts for workdir volume for storage update check
 			if volume.Aerospike.Path == workDir {
 				containerAttachments = append(
-					containerAttachments, getWorkDirSubPathVolumeMounts(volume.Aerospike.Path)...)
+					containerAttachments,
+					getWorkDirSubPathVolumeMounts(volume.Aerospike.Path, r.aeroCluster.Spec.PreviewFeatures)...)
 			} else {
 				containerAttachment := asdbv1.VolumeAttachment{
 					ContainerName: asdbv1.AerospikeServerContainerName,
@@ -1867,7 +1869,8 @@ func (r *SingleClusterReconciler) isVolumeAttachmentAddedOrUpdated(
 			// This condition will be true only for older existing clusters.
 			// No need to check the mount options for this case as this is only for backward compatibility.
 			if (attachment.Path == filepath.Join(workDir, asdbv1.WorkDirSubPathSmd) ||
-				attachment.Path == filepath.Join(workDir, asdbv1.WorkDirSubPathUsr)) &&
+				attachment.Path == filepath.Join(workDir, asdbv1.WorkDirSubPathUsr) ||
+				attachment.Path == filepath.Join(workDir, asdbv1.WorkDirSubPathRestore)) &&
 				volumeMount.MountPath == workDir {
 				r.Log.Info(
 					"workDir volume mount found with legacy style, will be updated in next rolling restart, skipping",
@@ -2826,8 +2829,13 @@ func allRackStates(configuredRacks []RackState, revisionChangedRacks map[int]rev
 	return rackStates
 }
 
-func getWorkDirSubPathVolumeMounts(basePath string) []asdbv1.VolumeAttachment {
+func getWorkDirSubPathVolumeMounts(basePath string, previewFeatures []string) []asdbv1.VolumeAttachment {
 	subDirs := []string{asdbv1.WorkDirSubPathSmd, asdbv1.WorkDirSubPathUsr}
+
+	// The server keeps restore progress in <work-directory>/restore; a restarted node needs it to resume.
+	if slices.Contains(previewFeatures, asdbv1.PreviewFeatureBackupRestore) {
+		subDirs = append(subDirs, asdbv1.WorkDirSubPathRestore)
+	}
 
 	volumeMounts := make([]asdbv1.VolumeAttachment, 0, len(subDirs))
 
