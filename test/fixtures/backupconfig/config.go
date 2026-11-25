@@ -15,6 +15,11 @@ const (
 	BackupServiceImage  = "aerospike/aerospike-backup-service:3.7.0"
 	DefaultClusterHost  = "aerocluster.test.svc.cluster.local"
 	DefaultBackupPolicy = "test-policy"
+
+	// BackupServiceServerModeImage is the first backup service version with backup-mode server.
+	BackupServiceServerModeImage = "aerospike/aerospike-backup-service:" + asdbv1beta1.BackupSvcServerModeMinVersion
+	// ServerModeStorage is the name of the S3 storage in BackupServiceServerModeConfig.
+	ServerModeStorage = "s3"
 )
 
 // BackupRoutineCrons holds cron expressions for backup routine config.
@@ -57,6 +62,35 @@ func BackupServiceBaseConfig() map[string]interface{} {
 				},
 			},
 		},
+	}
+}
+
+// BackupServiceServerModeConfig returns a backup-service config with backup-mode server. It has an S3 storage for
+// routines and restores, and a local storage that server mode rejects on a routine.
+func BackupServiceServerModeConfig() map[string]interface{} {
+	return map[string]interface{}{
+		asdbv1beta1.ServiceKey: map[string]interface{}{
+			"http":   map[string]interface{}{"port": 8081},
+			"backup": map[string]interface{}{"backup-mode": "server"},
+		},
+		asdbv1beta1.BackupPoliciesKey: map[string]interface{}{
+			DefaultBackupPolicy: map[string]interface{}{"parallel": 3},
+		},
+		asdbv1beta1.StorageKey: map[string]interface{}{
+			ServerModeStorage: map[string]interface{}{"s3-storage": S3StorageConfig()},
+			"local": map[string]interface{}{
+				"local-storage": map[string]interface{}{"path": "/tmp/localStorage"},
+			},
+		},
+	}
+}
+
+// S3StorageConfig returns the S3 storage used by the server-mode fixtures.
+func S3StorageConfig() map[string]interface{} {
+	return map[string]interface{}{
+		"bucket":    "test-bucket",
+		"path":      "backups",
+		"s3-region": "us-east-1",
 	}
 }
 

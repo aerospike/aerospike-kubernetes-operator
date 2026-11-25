@@ -73,6 +73,17 @@ func backupServiceWithHTTPS(absNsNm types.NamespacedName,
 	return backupService
 }
 
+// backupServiceWithServerMode returns a backup service with backup-mode server, on the first image that has it.
+func backupServiceWithServerMode(absNsNm types.NamespacedName) *asdbv1beta1.AerospikeBackupService {
+	backupService := buildBackupServiceCR(absNsNm)
+	backupService.Spec.Image = backupconfig.BackupServiceServerModeImage
+	backupService.Spec.Config = runtime.RawExtension{
+		Raw: backupconfig.MustMarshalConfig(backupconfig.BackupServiceServerModeConfig()),
+	}
+
+	return backupService
+}
+
 func operatorCertSpec() *asdbv1beta1.OperatorClientCertSpec {
 	return &asdbv1beta1.OperatorClientCertSpec{
 		SecretCertSource: asdbv1beta1.SecretCertSource{SecretName: "operator-tls", CaCertsFilename: "ca.crt"},
