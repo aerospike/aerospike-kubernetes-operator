@@ -594,29 +594,6 @@ var _ = Describe("Rack revision webhook validation", func() {
 						).Validate(err)
 				})
 
-				It("rejects a revision bump when an AP namespace is at replication-factor 1", func() {
-					cName = uniqueNamespacedName("rackrev-ap-rf1")
-					aeroCluster := testCluster.CreateDummyAerospikeClusterWithRF(cName, 3, 1)
-					aeroCluster.Spec.RackConfig = asdbv1.RackConfig{
-						Namespaces: []string{"test"},
-						Racks:      []asdbv1.Rack{{ID: 1, Revision: "v1"}},
-					}
-					Expect(envtests.K8sClient.Create(ctx, aeroCluster)).To(Succeed())
-
-					current, err := testCluster.GetCluster(envtests.K8sClient, ctx, cName)
-					Expect(err).ToNot(HaveOccurred())
-
-					current.Spec.RackConfig.Racks[0].Revision = newRackRevision
-					err = envtests.K8sClient.Update(ctx, current)
-					Expect(err).To(HaveOccurred())
-					envtests.NewStatusErrorMatcher().
-						WithMessageSubstrings(
-							testutil.WebhookErrorPrefix,
-							"rack revision change is not allowed",
-							`namespace "test" has replication-factor 1`,
-						).Validate(err)
-				})
-
 				It("rejects a three-rack revision bump at full batch when survivors fall below RF", func() {
 					cName = uniqueNamespacedName("rackrev-sc-floor")
 					// [2,2,2]; 100% batch leaves 4, below RF 5.
@@ -896,6 +873,23 @@ var _ = Describe("Rack revision webhook validation", func() {
 							{ID: 2, Revision: "v1"},
 							{ID: 3, Revision: "v1"},
 						},
+					}
+					Expect(envtests.K8sClient.Create(ctx, aeroCluster)).To(Succeed())
+
+					current, err := testCluster.GetCluster(envtests.K8sClient, ctx, cName)
+					Expect(err).ToNot(HaveOccurred())
+
+					current.Spec.RackConfig.Racks[0].Revision = newRackRevision
+					Expect(envtests.K8sClient.Update(ctx, current)).To(Succeed())
+				})
+
+				It("allows a revision bump when an AP namespace is at replication-factor 1", func() {
+					cName = uniqueNamespacedName("rackrev-ap-rf1")
+					// AP RF 1 drains each leaving pod to the survivors before it is removed.
+					aeroCluster := testCluster.CreateDummyAerospikeClusterWithRF(cName, 3, 1)
+					aeroCluster.Spec.RackConfig = asdbv1.RackConfig{
+						Namespaces: []string{"test"},
+						Racks:      []asdbv1.Rack{{ID: 1, Revision: "v1"}},
 					}
 					Expect(envtests.K8sClient.Create(ctx, aeroCluster)).To(Succeed())
 

@@ -1139,7 +1139,7 @@ func validateConcurrentRackRevisions(oldObj, newObj *asdbv1.AerospikeCluster) er
 // The sizing inputs are spec-only: newObj.Spec.Size, the rack count and the batch describe
 // the cluster the user is asking for, which is the topology the reconciler will roll. The
 // gate additionally reads oldObj.Status.RackConfig so an in-flight migration keeps the
-// check armed. Size 1 and replication-factor <= 1 are rejected in AP and SC. The survivors
+// check armed. Size 1 is rejected in AP and SC. The replication-factor <= 1, survivors
 // floor and roster-majority checks are SC only (pkg/validation already allows AP size < RF).
 // The worst batch is the first rack: DistributeItems always gives it the most pods.
 func validateRackRevisionChange(oldObj, newObj *asdbv1.AerospikeCluster) error {
@@ -1184,20 +1184,17 @@ func validateRackRevisionChange(oldObj, newObj *asdbv1.AerospikeCluster) error {
 	// Rejecting on the first namespace that breaks a rule means survivors have to
 	// satisfy every namespace.
 	for nsName, conf := range getNsConfForNamespaces(&newObj.Spec.RackConfig) {
-		// AP and SC. validateBatchSize already rejects RF 1 when a batch is set; this
-		// covers the unset-batch case (one pod per pass).
+		// The remaining floors are SC only: AP has no roster and drains to survivors before each pod is removed.
+		if !conf.scEnabled {
+			continue
+		}
+
+		// The leaving pod is the only roster-master for its partitions, so scale-down rolls back.
 		if conf.replicationFactor <= 1 {
 			return fmt.Errorf(
 				"%s: namespace %q has replication-factor %d, so no replica remains while pods are replaced",
 				notAllowed, nsName, conf.replicationFactor,
 			)
-		}
-
-		// The remaining floors are strong-consistency only: pkg/validation already
-		// allows an AP cluster smaller than its replication-factor, and AP has no
-		// roster.
-		if !conf.scEnabled {
-			continue
 		}
 
 		if int(survivors) < conf.replicationFactor {
