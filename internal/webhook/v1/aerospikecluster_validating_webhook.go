@@ -1982,7 +1982,7 @@ func readNamesFromLocalCertificate(clientCertSpec *asdbv1.AerospikeOperatorClien
 
 // validateNamespaceConfig validates namespace config based on storage config
 // It validates namespace storage-engine devices and files against storage config
-// It validates namespace index-type mounts against storage config
+// It validates namespace index-type and sindex-type mounts against storage config
 // It does not do any basic aerospikeConfig related validation like format, required fields etc. as it is already done
 // as part of ValidateAerospikeConfig
 func validateNamespaceConfig(
@@ -2083,23 +2083,25 @@ func validateNamespaceConfig(
 		}
 	}
 
-	// Validate index-type
+	// Validate index-type and sindex-type
 	for _, nsConfInterface := range nsConfInterfaceList {
 		nsConf := nsConfInterface.(map[string]interface{})
 
-		if validation.IsShMemIndexTypeNamespace(nsConf) {
-			continue
-		}
+		for _, indexKey := range validation.IndexTypeKeys {
+			if validation.IsShMemIndexType(nsConf, indexKey) {
+				continue
+			}
 
-		if nsIndexStorage, ok := nsConf["index-type"]; ok {
-			if mounts, ok := nsIndexStorage.(map[string]interface{})["mounts"]; ok {
-				for _, mount := range mounts.([]interface{}) {
-					// Namespace index-type mount should be present in filesystem config section
-					if !utils.ContainsString(fileStorageList, mount.(string)) {
-						return fmt.Errorf(
-							"namespace index-type mount %v not found in Storage config %v",
-							mount, storage,
-						)
+			if nsIndexStorage, ok := nsConf[indexKey]; ok {
+				if mounts, ok := nsIndexStorage.(map[string]interface{})[asdbv1.ConfKeyMounts]; ok {
+					for _, mount := range mounts.([]interface{}) {
+						// Namespace index mount should be present in filesystem config section
+						if !utils.ContainsString(fileStorageList, mount.(string)) {
+							return fmt.Errorf(
+								"namespace %s mount %v not found in Storage config %v",
+								indexKey, mount, storage,
+							)
+						}
 					}
 				}
 			}

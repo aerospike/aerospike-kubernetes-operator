@@ -68,6 +68,21 @@ func apNamespaceMemoryDataSizeOnly(name string, rf int) map[string]interface{} {
 	}
 }
 
+// apNamespaceMemoryWithIndexMounts returns an AP in-memory namespace whose indexKey
+// (index-type or sindex-type) is flash with the given mounts.
+func apNamespaceMemoryWithIndexMounts(
+	name string, rf int, indexKey string, mounts []interface{},
+) map[string]interface{} {
+	ns := apNamespaceMemoryDataSizeOnly(name, rf)
+	ns[indexKey] = map[string]interface{}{
+		"type":          "flash",
+		"mounts":        mounts,
+		"mounts-budget": 4294967296,
+	}
+
+	return ns
+}
+
 // apNamespaceMemoryWithDevices returns an AP in-memory namespace listing persistence device paths.
 func apNamespaceMemoryWithDevices(name string, rf int, devices []interface{}) map[string]interface{} {
 	return map[string]interface{}{
