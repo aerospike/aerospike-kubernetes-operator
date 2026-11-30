@@ -2927,6 +2927,42 @@ var _ = Describe("AerospikeCluster validation", func() {
 			})
 		})
 
+		Context("while the cluster is being deleted", func() {
+			const holdFinalizer = "test.aerospike.com/hold"
+
+			var current *asdbv1.AerospikeCluster
+
+			BeforeEach(func() {
+				aeroCluster := testCluster.CreateDummyAerospikeCluster(updateValidationClusterNamespacedName, 2)
+				aeroCluster.Finalizers = []string{holdFinalizer}
+				Expect(envtests.K8sClient.Create(ctx, aeroCluster)).To(Succeed())
+				Expect(envtests.K8sClient.Delete(ctx, aeroCluster)).To(Succeed())
+
+				var err error
+
+				current, err = testCluster.GetCluster(envtests.K8sClient, ctx, updateValidationClusterNamespacedName)
+				Expect(err).ToNot(HaveOccurred())
+				Expect(current.DeletionTimestamp).ToNot(BeNil())
+			})
+
+			It("rejects a spec change that fails validation", func() {
+				current.Spec.Image = "aerospike/aerospike-server-enterprise:5.0.0.0"
+
+				err := envtests.K8sClient.Update(ctx, current)
+				Expect(err).To(HaveOccurred())
+
+				envtests.NewStatusErrorMatcher().
+					WithMessageSubstrings(testutil.WebhookErrorPrefix, "image version 5.0.0.0 not supported").
+					Validate(err)
+
+				removeHoldFinalizer(ctx, updateValidationClusterNamespacedName)
+			})
+
+			It("lets the finalizer be removed so the deletion completes", func() {
+				removeHoldFinalizer(ctx, updateValidationClusterNamespacedName)
+			})
+		})
+
 		Context("spec.ignoreSidecarFailure", func() {
 			Context("positive", func() {
 				It("allows toggling ignoreSidecarFailure during InProgress phase and copies spec to status", func() {

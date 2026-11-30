@@ -231,6 +231,12 @@ func (acv *AerospikeClusterCustomValidator) ValidateUpdate(_ context.Context,
 
 	aslog.Info("Validate update")
 
+	// The finalizer is removed with an update that keeps the spec; re-validating it against
+	// rules added since it was admitted would leave the cluster stuck in deletion.
+	if !aerospikeCluster.DeletionTimestamp.IsZero() && reflect.DeepEqual(aerospikeCluster.Spec, oldObject.Spec) {
+		return nil, nil
+	}
+
 	warns, vErr := validate(aslog, aerospikeCluster)
 
 	warnings := make(admission.Warnings, 0, len(warns))

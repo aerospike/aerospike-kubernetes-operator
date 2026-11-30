@@ -230,6 +230,20 @@ func deleteCluster(ctx context.Context, nsName types.NamespacedName) {
 	Expect(testCluster.DeleteCluster(envtests.K8sClient, ctx, aeroCluster)).ToNot(HaveOccurred())
 }
 
+// removeHoldFinalizer clears the finalizers of a cluster that is being deleted and waits for it to go.
+func removeHoldFinalizer(ctx context.Context, nsName types.NamespacedName) {
+	current, err := testCluster.GetCluster(envtests.K8sClient, ctx, nsName)
+	Expect(err).ToNot(HaveOccurred())
+
+	current.Finalizers = nil
+	Expect(envtests.K8sClient.Update(ctx, current)).To(Succeed())
+
+	Eventually(func() error {
+		_, err := testCluster.GetCluster(envtests.K8sClient, ctx, nsName)
+		return err
+	}).ShouldNot(Succeed())
+}
+
 func patchFirstPVStorageClassSpec(storage *asdbv1.AerospikeStorageSpec) {
 	for i := range storage.Volumes {
 		if storage.Volumes[i].Source.PersistentVolume != nil {
