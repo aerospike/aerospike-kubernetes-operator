@@ -69,7 +69,6 @@ jobs:
       build-args-json: '{"VERSION": "${{ inputs.version }}"}'   # Sets the image version labels
       gh-checkout-submodules: "true"                            # Needs the pkg/configschema/schemas submodule
       no-cache: true                                            # Same as make docker-buildx
-      sbom: false                                               # No SBOM
 
   # Runs as the non-root user 1001, like make docker-buildx-openshift.
   openshift-image:
@@ -90,7 +89,6 @@ jobs:
       build-args-json: '{"VERSION": "${{ inputs.version }}", "USER": "1001"}'
       gh-checkout-submodules: "true"                            # Needs the pkg/configschema/schemas submodule
       no-cache: true                                            # Same as make docker-buildx-openshift
-      sbom: false                                               # No SBOM
 
   helm-charts:
     name: Helm charts
@@ -116,7 +114,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up JFrog CLI
-        uses: step-security/setup-jfrog-cli@53aeacb709fce45d0baf69a13ec3342f7e2d71a9 # v5.1.0
+        uses: step-security/setup-jfrog-cli@9d5fe0e81fc593a6c0c39bf83ad9a7b45587eed0 # v5.3.1
         with:
           oidc-provider-name: gh-aerospike
           oidc-audience: aerospike
@@ -214,7 +212,7 @@ jobs:
           cp bundle.Dockerfile ci-olm/
 
       - name: Set up JFrog CLI
-        uses: step-security/setup-jfrog-cli@53aeacb709fce45d0baf69a13ec3342f7e2d71a9 # v5.1.0
+        uses: step-security/setup-jfrog-cli@9d5fe0e81fc593a6c0c39bf83ad9a7b45587eed0 # v5.3.1
         with:
           oidc-provider-name: gh-aerospike
           oidc-audience: aerospike
@@ -271,9 +269,12 @@ jobs:
       # Puts the olm-bundle job's bundle/ and Dockerfile into the build context
       gh-context-artifacts-json: '[{"name": "olm-bundle", "dest": "bundle"}, {"name": "olm-bundle-dockerfile", "dest": "ci-olm"}]'
 
+  # Runs even if an image job failed, so the other images still get scanned.
+  # Each image step below skips its image if it didn't build.
   scan:
     name: Vulnerability scan
     needs: [operator-image, openshift-image, bundle-image]
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -285,7 +286,6 @@ jobs:
       OPERATOR_IMG: ${{ needs.operator-image.outputs.immutable-tag }}
       OPENSHIFT_IMG: ${{ needs.openshift-image.outputs.immutable-tag }}
       BUNDLE_IMG: ${{ needs.bundle-image.outputs.immutable-tag }}
-      SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@351661ca32ac09a36dc5ee2d536e3128f2a3c8ed # v2.22.0
@@ -304,13 +304,13 @@ jobs:
 
       - name: Set up JFrog CLI
         id: jf
-        uses: step-security/setup-jfrog-cli@53aeacb709fce45d0baf69a13ec3342f7e2d71a9 # v5.1.0
+        uses: step-security/setup-jfrog-cli@9d5fe0e81fc593a6c0c39bf83ad9a7b45587eed0 # v5.3.1
         with:
           oidc-provider-name: gh-aerospike
           oidc-audience: aerospike
 
       - name: Login to JFrog
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: artifact.aerospike.io
           username: ${{ steps.jf.outputs.oidc-user }}
@@ -321,19 +321,30 @@ jobs:
 
       # Same commands and thresholds as the Jenkins job
       - name: Scan dependencies
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
         run: snyk test --severity-threshold=high --fail-on=all
 
       - name: Scan operator image
+        if: needs.operator-image.result == 'success'
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
         run: |
           docker pull "$OPERATOR_IMG"
           snyk container test "$OPERATOR_IMG" --severity-threshold=high --file=Dockerfile --policy-path=.snyk --fail-on=all
 
       - name: Scan openshift operator image
+        if: needs.openshift-image.result == 'success'
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
         run: |
           docker pull "$OPENSHIFT_IMG"
           snyk container test "$OPENSHIFT_IMG" --severity-threshold=high --file=Dockerfile --policy-path=.snyk --fail-on=all
 
       - name: Scan bundle image
+        if: needs.bundle-image.result == 'success'
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
         run: |
           docker pull "$BUNDLE_IMG"
           snyk container test "$BUNDLE_IMG" --severity-threshold=high --file=Dockerfile --policy-path=.snyk --fail-on=all

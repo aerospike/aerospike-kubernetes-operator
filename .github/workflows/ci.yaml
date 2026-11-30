@@ -41,11 +41,14 @@ on:
 
 permissions: {}
 
-# Runs of the same PR wait for each other and run one by one, oldest first.
-# None are cancelled. Each fork-pr branch holds one commit, so only repeat
-# runs of that commit wait. Other runs get their own group, so they never wait.
+# Commits run in parallel, even on the same PR, because each commit's images,
+# charts, build-info and release bundle are named after its version, which
+# includes the SHA, or after the run. Only repeat runs of the same commit wait,
+# oldest first. None are cancelled. Each fork-pr branch holds one commit. Other
+# runs get their own group, so they never wait. The integration tests still
+# run one at a time across all runs, because they share one GKE cluster.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || (startsWith(github.ref_name, 'fork-pr/') && github.ref_name) || github.run_id }}
+  group: ci-${{ github.event.pull_request.head.sha || (startsWith(github.ref_name, 'fork-pr/') && github.ref_name) || github.run_id }}
   queue: max
 
 defaults:
@@ -61,7 +64,7 @@ jobs:
   prepare:
     name: Prepare
     # Fork PRs get no secrets or OIDC token, so nothing below can run for them.
-    # After reviewing a fork PR, a maintainer comments /ok-to-test, and
+    # After reviewing a fork PR, a maintainer comments /ok-to-test <SHA>, and
     # fork-pr-approval.yaml pushes its head to fork-pr/<PR number>-<short SHA>
     # and dispatches CI there.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
@@ -126,8 +129,11 @@ jobs:
               label="nightly"
               ;;
             workflow_dispatch)
-              if [[ "$GITHUB_REF_NAME" != fork-pr/* ]] || [ -z "$PR_NUMBER" ]; then
-                echo "::error::Dispatch CI only on a fork-pr/<PR number>-<short SHA> branch, with the pr-number input set."
+              # The branch must be fork-pr/<pr-number input>-<short SHA of this commit>,
+              # as fork-pr-approval.yaml names it.
+              if [[ ! "$GITHUB_REF_NAME" =~ ^fork-pr/([0-9]+)-([0-9a-f]{7})$ ]] \
+                || [ "${BASH_REMATCH[1]}" != "$PR_NUMBER" ] || [ "${BASH_REMATCH[2]}" != "${SHA::7}" ]; then
+                echo "::error::$GITHUB_REF_NAME isn't fork-pr/<pr-number>-<short SHA> for pr-number '$PR_NUMBER' and commit ${SHA::7}."
                 exit 1
               fi
               label="pr-$PR_NUMBER"
@@ -152,7 +158,7 @@ jobs:
           echo "tag=$tag" | tee -a "$GITHUB_OUTPUT"
 
       - name: Set up JFrog CLI
-        uses: step-security/setup-jfrog-cli@53aeacb709fce45d0baf69a13ec3342f7e2d71a9 # v5.1.0
+        uses: step-security/setup-jfrog-cli@9d5fe0e81fc593a6c0c39bf83ad9a7b45587eed0 # v5.3.1
         with:
           oidc-provider-name: gh-aerospike
           oidc-audience: aerospike
@@ -306,7 +312,7 @@ jobs:
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
           if [ "$FORK_PR" = "true" ]; then
-            echo "::error::CI does not run on fork PRs. A maintainer needs to review the PR and comment /ok-to-test."
+            echo "::error::CI does not run on fork PRs. A maintainer needs to review the PR and comment /ok-to-test <SHA>."
             exit 1
           fi
           echo "Job results: $RESULTS"
@@ -318,7 +324,7 @@ jobs:
   # Reports the result to the fork PR as the "CI result" status on its commit,
   # and as a PR comment, which notifies the PR author. Then deletes the
   # fork-pr/<N>-<short SHA> branch, so re-running this run from the Actions tab won't work.
-  # To test again, comment /ok-to-test on the PR.
+  # To test again, comment /ok-to-test <SHA> on the PR.
   report-fork-pr:
     name: Report to fork PR
     needs: ci-result
@@ -334,6 +340,19 @@ jobs:
         uses: step-security/harden-runner@351661ca32ac09a36dc5ee2d536e3128f2a3c8ed # v2.22.0
         with:
           egress-policy: audit
+
+      # The if above can only check the prefix. Don't comment on a PR or delete
+      # the branch unless it's fork-pr/<pr-number input>-<short SHA of this commit>.
+      - name: Check the fork-pr branch
+        id: check
+        env:
+          PR: ${{ inputs.pr-number }}
+        run: |
+          if [[ ! "$GITHUB_REF_NAME" =~ ^fork-pr/([0-9]+)-([0-9a-f]{7})$ ]] \
+            || [ "${BASH_REMATCH[1]}" != "$PR" ] || [ "${BASH_REMATCH[2]}" != "${GITHUB_SHA::7}" ]; then
+            echo "::error::$GITHUB_REF_NAME isn't fork-pr/<pr-number>-<short SHA> for pr-number '$PR' and commit ${GITHUB_SHA::7}."
+            exit 1
+          fi
 
       - name: Set commit status and comment on the PR
         env:
@@ -361,7 +380,7 @@ jobs:
             --body "CI result for ${GITHUB_SHA:0:7}: **${state}**. ${description}. [View the run](${run_url})"
 
       - name: Delete the fork-pr branch
-        if: always()
+        if: always() && steps.check.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
