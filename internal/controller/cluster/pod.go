@@ -286,6 +286,17 @@ func (r *SingleClusterReconciler) getRollingRestartTypePod(
 		)
 	}
 
+	volumeExpanded, err := r.isVolumeExpansionRestartNeeded(ctx, rackState, pod)
+	if err != nil {
+		return restartType, err
+	}
+
+	if volumeExpanded {
+		restartType = mergeRestartType(restartType, quickRestart)
+
+		r.Log.Info("Block volume expanded. Need warm restart", "pod", utils.GetNamespacedName(pod))
+	}
+
 	if opType := r.onDemandOperationType(pod.Name, onDemandQuickRestarts, onDemandPodRestarts); opType != noRestart {
 		restartType = mergeRestartType(restartType, opType)
 
@@ -530,6 +541,13 @@ func (r *SingleClusterReconciler) restartPods(
 		// Check if this pod needs restart
 		restartType := restartTypeMap[pod.Name]
 
+		// asd may cold start after either restart type: zero the added range of expanded devices first.
+		if restartType == quickRestart || restartType == podRestart {
+			if err := r.initExpandedVolumes(ctx, rackState, pod); err != nil {
+				return common.ReconcileError(err)
+			}
+		}
+
 		switch restartType {
 		case quickRestart:
 			// We assume that the pod server image supports pod warm restart.
@@ -538,6 +556,10 @@ func (r *SingleClusterReconciler) restartPods(
 					"warm restart Pod %s: %w",
 					utils.NamespacedName(r.aeroCluster.Namespace, pod.Name), err,
 				))
+			}
+
+			if err := r.clearVolumeExpansionRestartMark(ctx, pod); err != nil {
+				return common.ReconcileError(err)
 			}
 
 			restartedASDPodNames = append(restartedASDPodNames, pod.Name)
