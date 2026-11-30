@@ -185,7 +185,6 @@ func TestValidateRackRevisionChange(t *testing.T) {
 			oldRevisions: []string{"v1", "v1", "v1"},
 			newRevisions: []string{"v2", "v1", "v1"},
 			rf:           1,
-			batch:        ptr.To(intstr.FromInt32(1)),
 		},
 
 		// SC floor.
