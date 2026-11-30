@@ -105,6 +105,13 @@ jobs:
           # Base version from the Makefile, e.g. 4.8.0.
           base=$(sed -n 's/^NEXT_VERSION ?= *//p' Makefile)
 
+          # Must be plain X.Y.Z. sort -V expects it, and anything else, like a
+          # v prefix or a trailing comment, ends up in the version.
+          if [[ ! "$base" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::NEXT_VERSION in the Makefile must be X.Y.Z, like 4.8.0, not '$base'. It must be set with ?=."
+            exit 1
+          fi
+
           # Last release: the nearest vX.Y.Z tag. Tags with a dash, like
           # v4.6.0-dev1, are not releases.
           last_tag=$(git describe --tags --abbrev=0 \
