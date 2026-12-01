@@ -87,6 +87,10 @@ podSpec: {}
 
 ## Rack configuration
 rackConfig: {}
+#   revisionUpdateStrategy: ScaleDownFirst  # or ScaleUpFirst
+#   # Pods per rack per revision-change wave; unset means 1. Needs two or more
+#   # racks and replication-factor above 1.
+#   rollingUpdateBatchSize: 1
 
 ## Storage configuration
 storage: {}
