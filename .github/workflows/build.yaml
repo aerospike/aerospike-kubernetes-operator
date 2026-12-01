@@ -63,7 +63,7 @@ jobs:
       attestations: write
       id-token: write
     # TODO: Pin to the first shared-workflows release with gh-checkout-submodules.
-    uses: aerospike/shared-workflows/.github/workflows/reusable_docker-build-deploy.yaml@5526175a68b220800c89b00689bbc42406969152 # main
+    uses: aerospike/shared-workflows/.github/workflows/reusable_docker-build-deploy.yaml@4cd44049d5263cb1608ace2a2947c181e9998235 # main
     with:
       jf-project: platforms                                     # JFrog project
       image-name: aerospike-kubernetes-operator                 # Image repository name
@@ -73,6 +73,7 @@ jobs:
       build-args-json: '{"VERSION": "${{ inputs.version }}"}'   # Sets the image version labels
       gh-checkout-submodules: "true"                            # Needs the pkg/configschema/schemas submodule
       no-cache: true                                            # Same as make docker-buildx
+      jfrog-token-secret: false                                 # The Dockerfile doesn't read the JFrog token
 
   # Runs as the non-root user 1001, like make docker-buildx-openshift.
   openshift-image:
@@ -82,7 +83,7 @@ jobs:
       packages: write
       attestations: write
       id-token: write
-    uses: aerospike/shared-workflows/.github/workflows/reusable_docker-build-deploy.yaml@5526175a68b220800c89b00689bbc42406969152 # main
+    uses: aerospike/shared-workflows/.github/workflows/reusable_docker-build-deploy.yaml@4cd44049d5263cb1608ace2a2947c181e9998235 # main
     with:
       jf-project: platforms                                     # JFrog project
       image-name: aerospike-kubernetes-operator-openshift       # Image repository name
@@ -93,6 +94,7 @@ jobs:
       build-args-json: '{"VERSION": "${{ inputs.version }}", "USER": "1001"}'
       gh-checkout-submodules: "true"                            # Needs the pkg/configschema/schemas submodule
       no-cache: true                                            # Same as make docker-buildx-openshift
+      jfrog-token-secret: false                                 # The Dockerfile doesn't read the JFrog token
 
   helm-charts:
     name: Helm charts
@@ -260,7 +262,7 @@ jobs:
       packages: write
       attestations: write
       id-token: write
-    uses: aerospike/shared-workflows/.github/workflows/reusable_docker-build-deploy.yaml@5526175a68b220800c89b00689bbc42406969152 # main
+    uses: aerospike/shared-workflows/.github/workflows/reusable_docker-build-deploy.yaml@4cd44049d5263cb1608ace2a2947c181e9998235 # main
     with:
       jf-project: platforms                                     # JFrog project
       image-name: aerospike-kubernetes-operator-bundle          # Image repository name
@@ -272,6 +274,7 @@ jobs:
       provenance: "false"                                       # No provenance attestation
       sbom: false                                               # No SBOM
       no-cache: true                                            # Build every layer fresh
+      jfrog-token-secret: false                                 # The Dockerfile doesn't read the JFrog token
       file: ci-olm/bundle.Dockerfile                            # Relative to the workspace, not the context
       # Puts the olm-bundle job's bundle/ and Dockerfile into the build context
       gh-context-artifacts-json: '[{"name": "olm-bundle", "dest": "bundle"}, {"name": "olm-bundle-dockerfile", "dest": "ci-olm"}]'

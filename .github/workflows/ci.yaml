@@ -239,9 +239,9 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    uses: aerospike/shared-workflows/.github/workflows/reusable_create-release-bundle.yaml@5526175a68b220800c89b00689bbc42406969152 # main
+    uses: aerospike/shared-workflows/.github/workflows/reusable_create-release-bundle.yaml@4cd44049d5263cb1608ace2a2947c181e9998235 # main
     with:
-      gh-workflows-ref: 5526175a68b220800c89b00689bbc42406969152  # shared-workflow SHA (same  as in uses field above)
+      gh-workflows-ref: 4cd44049d5263cb1608ace2a2947c181e9998235  # shared-workflow SHA (same  as in uses field above)
       jf-project: platforms                                       # JFrog project
       jf-bundle-name: aerospike-kubernetes-operator               # Release bundle name
       version: ${{ needs.prepare.outputs.version }}               # Bundle version, before the revision suffix
@@ -262,9 +262,9 @@ jobs:
       attestations: write
       contents: read
       id-token: write
-    uses: aerospike/shared-workflows/.github/workflows/reusable_promote-release-bundle.yaml@5526175a68b220800c89b00689bbc42406969152 # main
+    uses: aerospike/shared-workflows/.github/workflows/reusable_promote-release-bundle.yaml@4cd44049d5263cb1608ace2a2947c181e9998235 # main
     with:
-      gh-workflows-ref: 5526175a68b220800c89b00689bbc42406969152   # Same SHA as in uses field
+      gh-workflows-ref: 4cd44049d5263cb1608ace2a2947c181e9998235   # Same SHA as in uses field
       jf-project: platforms                                        # JFrog project
       jf-bundle-name: aerospike-kubernetes-operator                # Release bundle name
       version: ${{ needs.release-bundle.outputs.bundle-version }}  # Bundle version to promote
@@ -302,9 +302,9 @@ jobs:
       attestations: write
       contents: read
       id-token: write
-    uses: aerospike/shared-workflows/.github/workflows/reusable_promote-release-bundle.yaml@5526175a68b220800c89b00689bbc42406969152 # main
+    uses: aerospike/shared-workflows/.github/workflows/reusable_promote-release-bundle.yaml@4cd44049d5263cb1608ace2a2947c181e9998235 # main
     with:
-      gh-workflows-ref: 5526175a68b220800c89b00689bbc42406969152   # Same SHA as in uses
+      gh-workflows-ref: 4cd44049d5263cb1608ace2a2947c181e9998235   # Same SHA as in uses
       jf-project: platforms                                        # JFrog project
       jf-bundle-name: aerospike-kubernetes-operator                # Release bundle name
       version: ${{ needs.release-bundle.outputs.bundle-version }}  # Bundle version to promote
