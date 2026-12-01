@@ -25,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	as "github.com/aerospike/aerospike-client-go/v8"
+	astypes "github.com/aerospike/aerospike-client-go/v8/types"
 	asdbv1 "github.com/aerospike/aerospike-kubernetes-operator/v4/api/v1"
 	"github.com/aerospike/aerospike-kubernetes-operator/v4/pkg/utils"
 	"github.com/aerospike/aerospike-kubernetes-operator/v4/test"
@@ -1882,7 +1883,8 @@ func LoadBulkDataInCluster(
 }
 
 // CheckBulkDataInCluster reports how many of the numKeys records written by LoadBulkDataInCluster are still readable
-// in the namespace. It returns a COUNT rather than a bool. A missing record is a miss, not an error.
+// in the namespace. It returns a COUNT rather than a bool. A record the server reports as not found is a miss, not
+// an error. Any other read error is retried, and returned if it persists: it says nothing about the data.
 func CheckBulkDataInCluster(
 	aeroCluster *asdbv1.AerospikeCluster,
 	k8sClient client.Client,
@@ -1906,10 +1908,26 @@ func CheckBulkDataInCluster(
 			return found, fmt.Errorf("create key %d: %w", i, keyErr)
 		}
 
-		// A read miss surfaces either as an error or as a nil record depending on the
-		// client's policy; both mean "not there", and neither is a test failure on its
-		// own — the caller asserts on the total.
-		record, getErr := asClient.Get(nil, key)
+		// A not-found key is a miss; the caller asserts on the total. Other errors
+		// (timeouts, connection resets) are retried so they are not counted as misses.
+		var (
+			record *as.Record
+			getErr as.Error
+		)
+
+		for range 3 {
+			record, getErr = asClient.Get(nil, key)
+			if getErr == nil || getErr.Matches(astypes.KEY_NOT_FOUND_ERROR) {
+				break
+			}
+
+			time.Sleep(time.Second)
+		}
+
+		if getErr != nil && !getErr.Matches(astypes.KEY_NOT_FOUND_ERROR) {
+			return found, fmt.Errorf("read key %d: %w", i, getErr)
+		}
+
 		if getErr != nil || record == nil {
 			continue
 		}

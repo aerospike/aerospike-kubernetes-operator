@@ -8946,6 +8946,22 @@ spec:
                       type: object
                     nullable: true
                     type: array
+                  revisionUpdateStrategy:
+                    description: |-
+                      RevisionUpdateStrategy is how a rack revision change replaces pods.
+                      ScaleDownFirst (default): one rack at a time; a batch of old-revision pods is removed
+                      before new-revision pods are added, so the rack dips below its target size.
+                      ScaleUpFirst: one rack at a time; each wave adds rollingUpdateBatchSize new-revision
+                      pods and, once they are ready, removes that many old-revision pods. The rack never goes
+                      below its target size. It needs spare CPU, memory, and volumes for the extra pods.
+                      For every strategy, an unset rollingUpdateBatchSize means one pod per rack per wave.
+                      rollingUpdateBatchSize can be set only with two or more racks and replication-factor
+                      above 1, so on other clusters every wave is one pod.
+                      None of the strategies checks the 256-node Aerospike cluster limit.
+                    enum:
+                    - ScaleDownFirst
+                    - ScaleUpFirst
+                    type: string
                   rollingUpdateBatchSize:
                     anyOf:
                     - type: integer
@@ -18854,6 +18870,22 @@ spec:
                       type: object
                     nullable: true
                     type: array
+                  revisionUpdateStrategy:
+                    description: |-
+                      RevisionUpdateStrategy is how a rack revision change replaces pods.
+                      ScaleDownFirst (default): one rack at a time; a batch of old-revision pods is removed
+                      before new-revision pods are added, so the rack dips below its target size.
+                      ScaleUpFirst: one rack at a time; each wave adds rollingUpdateBatchSize new-revision
+                      pods and, once they are ready, removes that many old-revision pods. The rack never goes
+                      below its target size. It needs spare CPU, memory, and volumes for the extra pods.
+                      For every strategy, an unset rollingUpdateBatchSize means one pod per rack per wave.
+                      rollingUpdateBatchSize can be set only with two or more racks and replication-factor
+                      above 1, so on other clusters every wave is one pod.
+                      None of the strategies checks the 256-node Aerospike cluster limit.
+                    enum:
+                    - ScaleDownFirst
+                    - ScaleUpFirst
+                    type: string
                   rollingUpdateBatchSize:
                     anyOf:
                     - type: integer

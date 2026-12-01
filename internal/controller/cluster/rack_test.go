@@ -11,6 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -441,4 +442,164 @@ func TestIsVolumeAttachmentRemoved(t *testing.T) {
 
 		require.False(t, removed, "injected init container mounts must never trigger a rolling restart")
 	})
+}
+
+// walkRevisionWave runs revisionWaveStep to completion and returns every total seen and every
+// step taken: positive adds new-revision pods, negative removes old-revision pods.
+func walkRevisionWave(
+	t *testing.T, strategy asdbv1.RevisionUpdateStrategy, old, newReplicas, target, batch int32,
+) (totals, steps []int32) {
+	t.Helper()
+
+	totals = append(totals, old+newReplicas)
+
+	for range 100 {
+		action, delta := revisionWaveStep(strategy, old, newReplicas, target, batch)
+
+		switch action {
+		case revisionWaveScaleUp:
+			newReplicas += delta
+			steps = append(steps, delta)
+		case revisionWaveScaleDown:
+			old -= delta
+			steps = append(steps, -delta)
+		case revisionWaveNone:
+			require.Equal(t, int32(0), old, "wave stopped with old pods left")
+			require.Equal(t, target, newReplicas, "wave stopped before the new revision reached target")
+
+			return totals, steps
+		}
+
+		totals = append(totals, old+newReplicas)
+	}
+
+	t.Fatal("wave did not finish")
+
+	return nil, nil
+}
+
+func TestRevisionWaveStep(t *testing.T) {
+	tests := []struct {
+		name                            string
+		strategy                        asdbv1.RevisionUpdateStrategy
+		wantSteps                       []int32
+		old, newReplicas, target, batch int32
+	}{
+		{
+			name: "ScaleUpFirst batch 2 adds before it removes", strategy: asdbv1.RevisionUpdateScaleUpFirst,
+			old: 4, target: 4, batch: 2, wantSteps: []int32{2, -2, 2, -2},
+		},
+		{
+			name: "ScaleUpFirst batch 1 surges by one pod", strategy: asdbv1.RevisionUpdateScaleUpFirst,
+			old: 4, target: 4, batch: 1, wantSteps: []int32{1, -1, 1, -1, 1, -1, 1, -1},
+		},
+		{
+			name: "ScaleUpFirst batch below 1 becomes 1", strategy: asdbv1.RevisionUpdateScaleUpFirst,
+			old: 2, target: 2, batch: 0, wantSteps: []int32{1, -1, 1, -1},
+		},
+		{
+			name: "ScaleUpFirst batch is capped at the rack size", strategy: asdbv1.RevisionUpdateScaleUpFirst,
+			old: 4, target: 4, batch: 100, wantSteps: []int32{4, -4},
+		},
+		{
+			name: "ScaleUpFirst fills a rack below target first", strategy: asdbv1.RevisionUpdateScaleUpFirst,
+			old: 2, target: 4, batch: 2, wantSteps: []int32{2, 2, -2},
+		},
+		{
+			// 6 -> 2: old pods go down to target in one step; the rack never grows past 6.
+			name: "ScaleUpFirst shrink uses the full batch to scale down", strategy: asdbv1.RevisionUpdateScaleUpFirst,
+			old: 6, target: 2, batch: 5, wantSteps: []int32{-4, 2, -2},
+		},
+		{
+			// 10 -> 6: the scale-up is capped at target (ceiling 12), the scale-down is not.
+			name: "ScaleUpFirst shrink caps the surge at target", strategy: asdbv1.RevisionUpdateScaleUpFirst,
+			old: 10, target: 6, batch: 8, wantSteps: []int32{2, -6, 4, -4},
+		},
+		{
+			name: "ScaleDownFirst removes before it adds", strategy: asdbv1.RevisionUpdateScaleDownFirst,
+			old: 4, target: 4, batch: 2, wantSteps: []int32{-2, 2, -2, 2},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, steps := walkRevisionWave(t, tt.strategy, tt.old, tt.newReplicas, tt.target, tt.batch)
+			require.Equal(t, tt.wantSteps, steps)
+		})
+	}
+}
+
+func TestRevisionWaveStepNeverLeavesTheBand(t *testing.T) {
+	for old := int32(0); old <= 12; old++ {
+		for target := int32(1); target <= 8; target++ {
+			for batch := int32(1); batch <= 10; batch++ {
+				totals, _ := walkRevisionWave(t, asdbv1.RevisionUpdateScaleUpFirst, old, 0, target, batch)
+				upBatch := min(batch, target)
+
+				for _, total := range totals[1:] {
+					require.GreaterOrEqual(t, total, min(target, old),
+						"old %d target %d batch %d went below target", old, target, batch)
+					require.LessOrEqual(t, total, max(old, target+upBatch),
+						"old %d target %d batch %d went above the band", old, target, batch)
+				}
+			}
+		}
+	}
+}
+
+func TestRevisionUpdateBatch(t *testing.T) {
+	two := intstr.FromInt32(2)
+	half := intstr.FromString("50%")
+
+	full := intstr.FromString("100%")
+	zero := intstr.FromInt32(0)
+
+	require.Equal(t, int32(1), revisionUpdateBatch(nil, 6), "unset batch is one pod for every strategy")
+	require.Equal(t, int32(2), revisionUpdateBatch(&two, 6))
+	require.Equal(t, int32(3), revisionUpdateBatch(&half, 5))
+	require.Equal(t, int32(6), revisionUpdateBatch(&full, 6), "100% is a full copy")
+	require.Equal(t, int32(1), revisionUpdateBatch(&zero, 6), "a batch below one becomes one")
+}
+
+// masterScaleDownFirstStep is the ScaleDownFirst rule as it was written inline before the
+// shared wave logic: scale up while the rack is below target, else remove a batch of old pods.
+func masterScaleDownFirstStep(old, newReplicas, target, batch int32) (action revisionWaveAction, delta int32) {
+	batch = max(batch, 1)
+	total := old + newReplicas
+
+	if total < target && newReplicas < target {
+		return revisionWaveScaleUp, min(batch, target-total)
+	}
+
+	if old > 0 {
+		return revisionWaveScaleDown, min(batch, old)
+	}
+
+	return revisionWaveNone, 0
+}
+
+func TestRevisionWaveStepScaleDownFirstMatchesMaster(t *testing.T) {
+	for old := int32(0); old <= 12; old++ {
+		for newReplicas := int32(0); newReplicas <= 12; newReplicas++ {
+			for target := int32(1); target <= 8; target++ {
+				// The revision path never runs a step with the new revision above target:
+				// prepareRevisionRack trims it first.
+				if newReplicas > target {
+					continue
+				}
+
+				for batch := int32(0); batch <= 10; batch++ {
+					wantAction, wantDelta := masterScaleDownFirstStep(old, newReplicas, target, batch)
+					gotAction, gotDelta := revisionWaveStep(
+						asdbv1.RevisionUpdateScaleDownFirst, old, newReplicas, target, batch,
+					)
+
+					require.Equal(t, wantAction, gotAction,
+						"old %d new %d target %d batch %d", old, newReplicas, target, batch)
+					require.Equal(t, wantDelta, gotDelta,
+						"old %d new %d target %d batch %d", old, newReplicas, target, batch)
+				}
+			}
+		}
+	}
 }
