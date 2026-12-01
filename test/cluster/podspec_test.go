@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -814,44 +815,48 @@ func getOperatorInitImage(ctx goctx.Context) (registry, registryNamespace, nameA
 
 	// OLM and helm name and label the operator Deployment differently.
 	// Both have a manager container with the init registry envVar, so match on that.
-	deployments := &appsv1.DeploymentList{}
-	Expect(k8sClient.List(ctx, deployments, client.InNamespace(namespace))).To(Succeed())
-
+	// Helm may install the operator in any test namespace, so search all of them.
 	var managers []*corev1.Container
 
-	for idx := range deployments.Items {
-		// Skip operator Deployments with no ready pods, such as leftovers on a shared cluster.
-		if deployments.Items[idx].Status.ReadyReplicas == 0 {
-			continue
-		}
+	for _, ns := range test.Namespaces {
+		deployments := &appsv1.DeploymentList{}
+		Expect(k8sClient.List(ctx, deployments, client.InNamespace(ns))).To(Succeed())
 
-		container := test.GetContainerByName(deployments.Items[idx].Spec.Template.Spec.Containers, "manager")
-		if container == nil {
-			continue
-		}
+		for idx := range deployments.Items {
+			// Skip operator Deployments with no ready pods, such as leftovers on a shared cluster.
+			if deployments.Items[idx].Status.ReadyReplicas == 0 {
+				continue
+			}
 
-		for _, env := range container.Env {
-			if env.Name == asdbv1.AerospikeInitContainerRegistryEnvVar {
-				managers = append(managers, container)
-				break
+			container := test.GetContainerByName(deployments.Items[idx].Spec.Template.Spec.Containers, "manager")
+			if container == nil {
+				continue
+			}
+
+			for _, env := range container.Env {
+				if env.Name == asdbv1.AerospikeInitContainerRegistryEnvVar {
+					managers = append(managers, container)
+					break
+				}
 			}
 		}
 	}
 
-	Expect(managers).To(HaveLen(1), "expected exactly one operator deployment")
+	Expect(managers).To(HaveLen(1), "expected exactly one operator deployment in %v", test.Namespaces)
 
 	manager := managers[0]
 
 	// Same precedence as the operator: an empty registry or name falls back to
 	// the default, while a namespace envVar is used even when empty.
+	// Like the operator, drop a trailing "/" from the registry and namespace.
 	for _, env := range manager.Env {
 		switch env.Name {
 		case asdbv1.AerospikeInitContainerRegistryEnvVar:
 			if env.Value != "" {
-				registry = env.Value
+				registry = strings.TrimSuffix(env.Value, "/")
 			}
 		case asdbv1.AerospikeInitContainerRegistryNamespaceEnvVar:
-			registryNamespace = env.Value
+			registryNamespace = strings.TrimSuffix(env.Value, "/")
 		case asdbv1.AerospikeInitContainerNameTagEnvVar:
 			if env.Value != "" {
 				nameAndTag = env.Value

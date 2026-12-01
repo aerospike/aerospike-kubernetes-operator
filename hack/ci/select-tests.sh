@@ -8,7 +8,7 @@ set -euo pipefail
 # Picks the integration test suites to run, with the same rules as the "Detect Changes"
 # stage of the old Jenkinsfile.
 #
-#   select-tests.sh all                       # master, nightly, manual runs
+#   select-tests.sh all                       # master and nightly
 #   git diff --name-only ... | select-tests.sh  # pull requests
 #
 # Prints:

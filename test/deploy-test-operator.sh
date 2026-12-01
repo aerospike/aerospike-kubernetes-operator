@@ -12,12 +12,19 @@ BUNDLE_IMG=$1
 # init images from a private registry (e.g. JFrog in CI). The test suite adds
 # this secret to the Aerospike pods' service account in every namespace.
 PULL_CRED_PATH=${2:-}
-PULL_SECRET_NAME="ako-image-pull"
 
 # Optional docker config.json and secret name for the custom init image. Only
 # the custom init registry test uses it, through the CR's imagePullSecrets.
 INIT_PULL_CRED_PATH=${3:-}
 INIT_PULL_SECRET_NAME=${4:-}
+
+# Secret name for PULL_CRED_PATH. test.sh sets it, and gives the same name to
+# the test suite.
+PULL_SECRET_NAME=${5:-}
+if [ -n "$PULL_CRED_PATH" ] && [ -z "$PULL_SECRET_NAME" ]; then
+  echo "A pull secret name (5th argument) is required with a pull credentials path." >&2
+  exit 1
+fi
 OPERATOR_SA="aerospike-operator-controller-manager"
 
 DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null 2>&1 && pwd )"
@@ -102,7 +109,15 @@ if [ -n "$PULL_CRED_PATH" ]; then
   done
 
   # operator-sdk runs the bundle registry pod under the default service account.
-  kubectl patch serviceaccount default -n test -p "{\"imagePullSecrets\":[{\"name\":\"$PULL_SECRET_NAME\"}]}"
+  # Append to its pull secrets, or create the list if it has none. A plain
+  # merge patch would replace the list and drop secrets already on it.
+  secrets=$(kubectl get serviceaccount default -n test -o jsonpath='{.imagePullSecrets[*].name}')
+  if [ -n "$secrets" ]; then
+    kubectl patch serviceaccount default -n test --type=json \
+      -p "[{\"op\":\"add\",\"path\":\"/imagePullSecrets/-\",\"value\":{\"name\":\"$PULL_SECRET_NAME\"}}]"
+  else
+    kubectl patch serviceaccount default -n test -p "{\"imagePullSecrets\":[{\"name\":\"$PULL_SECRET_NAME\"}]}"
+  fi
   RUN_BUNDLE_ARGS+=(--pull-secret-name "$PULL_SECRET_NAME")
 
   # OLM creates the operator's service account during install, so it can't be
@@ -113,7 +128,13 @@ if [ -n "$PULL_CRED_PATH" ]; then
       if secrets=$(kubectl get serviceaccount "$OPERATOR_SA" -n test -o jsonpath='{.imagePullSecrets[*].name}' 2>/dev/null) &&
         [[ " $secrets " != *" $PULL_SECRET_NAME "* ]]; then
         echo "Adding $PULL_SECRET_NAME to service account $OPERATOR_SA"
-        kubectl patch serviceaccount "$OPERATOR_SA" -n test -p "{\"imagePullSecrets\":[{\"name\":\"$PULL_SECRET_NAME\"}]}" || true
+        # Same as for the default service account: append, or create the list.
+        if [ -n "$secrets" ]; then
+          kubectl patch serviceaccount "$OPERATOR_SA" -n test --type=json \
+            -p "[{\"op\":\"add\",\"path\":\"/imagePullSecrets/-\",\"value\":{\"name\":\"$PULL_SECRET_NAME\"}}]" || true
+        else
+          kubectl patch serviceaccount "$OPERATOR_SA" -n test -p "{\"imagePullSecrets\":[{\"name\":\"$PULL_SECRET_NAME\"}]}" || true
+        fi
         kubectl delete pod -n test -l control-plane=controller-manager --ignore-not-found || true
       fi
       sleep 5

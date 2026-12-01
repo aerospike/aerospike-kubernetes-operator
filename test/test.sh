@@ -7,10 +7,11 @@ set -e
 
 # Usage test.sh <operator-bundle-image> [<test-args>]
 # e.g.
-#  test.sh -b aerospike/aerospike-kubernetes-operator-bundle:1.1.0
-#  test.sh -b aerospike/aerospike-kubernetes-operator-bundle:1.1.0 -f ".*RackManagement.*" -a "--connect-through-network-type=hostInternal"
-#  test.sh -b <IMAGE> -f "<GINKGO-FOCUS-REGEXP>" -a "<PASS-THROUGHS>"
-#  test.sh -b <IMAGE> -s <DOCKER-CONFIG-JSON>   # bundle and operator images in a private registry
+#  -t is required: cluster-test, backup-test or all-test.
+#  test.sh -b aerospike/aerospike-kubernetes-operator-bundle:1.1.0 -t all-test
+#  test.sh -b aerospike/aerospike-kubernetes-operator-bundle:1.1.0 -t cluster-test -f ".*RackManagement.*" -a "--connect-through-network-type=hostInternal"
+#  test.sh -b <IMAGE> -t cluster-test -f "<GINKGO-FOCUS-REGEXP>" -a "<PASS-THROUGHS>"
+#  test.sh -b <IMAGE> -t all-test -s <DOCKER-CONFIG-JSON>   # bundle and operator images in a private registry
 
 while getopts "b:f:a:r:p:n:i:t:s:" opt
 do
@@ -34,6 +35,15 @@ REGISTRY=${REGISTRY:-568976754000.dkr.ecr.ap-south-1.amazonaws.com}
 REGISTRY_NAMESPACE=${REGISTRY_NAMESPACE:-aerospike}
 INIT_IMAGE_NAME_TAG=${INIT_IMAGE_NAME_TAG:-aerospike-kubernetes-init:2.6.0-dev1}
 
+# Fail before deploying anything, so an unknown test type can't pass with no tests run.
+case "$TEST_TYPE" in
+  cluster-test|backup-test|all-test) ;;
+  *)
+    echo "Unknown test type '$TEST_TYPE'. Use -t cluster-test, backup-test or all-test." >&2
+    exit 1
+    ;;
+esac
+
 
 DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null 2>&1 && pwd )"
 
@@ -51,7 +61,11 @@ echo "------------------------------"
 # creates it in every test namespace.
 IMAGE_PULL_SECRET="registrycred"
 
-"$DIR"/deploy-test-operator.sh "$BUNDLE" "${OPERATOR_PULL_CRED_PATH:-}" "$CRED_PATH" "$IMAGE_PULL_SECRET"
+# imagePullSecret for the bundle, operator and default init images, with -s.
+# deploy-test-operator.sh creates it in every test namespace.
+OPERATOR_PULL_SECRET="ako-image-pull"
+
+"$DIR"/deploy-test-operator.sh "$BUNDLE" "${OPERATOR_PULL_CRED_PATH:-}" "$CRED_PATH" "$IMAGE_PULL_SECRET" "$OPERATOR_PULL_SECRET"
 
 # Deploy LDAP
 echo "------------------------------"
@@ -69,10 +83,10 @@ export CUSTOM_INIT_REGISTRY_NAMESPACE="$REGISTRY_NAMESPACE"
 export CUSTOM_INIT_NAME_TAG="$INIT_IMAGE_NAME_TAG"
 export IMAGE_PULL_SECRET_NAME="$IMAGE_PULL_SECRET"
 
-# With -s, deploy-test-operator.sh creates ako-image-pull in every test
-# namespace. The suite adds it to the Aerospike pods' service account.
+# With -s, the suite adds the operator pull secret to the Aerospike pods'
+# service account.
 if [ -n "${OPERATOR_PULL_CRED_PATH:-}" ]; then
-  export SA_IMAGE_PULL_SECRET_NAME="ako-image-pull"
+  export SA_IMAGE_PULL_SECRET_NAME="$OPERATOR_PULL_SECRET"
 fi
 
 if [ "$TEST_TYPE" = "cluster-test" ]; then

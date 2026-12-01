@@ -173,13 +173,13 @@ The operator tests create and use 4 namespaces
 Run the entire test suite
 
 ```shell
-./test/test.sh -b $BUNDLE_IMG
+./test/test.sh -b $BUNDLE_IMG -t all-test
 ```
 
 Run tests matching a regex
 
 ```shell
-./test/test.sh -b $BUNDLE_IMG '-ginkgo.focus=".*MultiCluster.*"'
+./test/test.sh -b $BUNDLE_IMG -t cluster-test -f ".*MultiCluster.*"
 ```
 
 ## Architecture

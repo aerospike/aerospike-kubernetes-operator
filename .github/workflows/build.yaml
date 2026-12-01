@@ -20,7 +20,11 @@ on:
   workflow_call:
     inputs:
       version:
-        description: Version of the images, helm charts and OLM bundle. Also the folder they are uploaded under in JFrog.
+        description: Version of the images, helm charts and OLM bundle
+        type: string
+        required: true
+      artifact-version:
+        description: Timestamped version of the helm charts and the OLM zip, and the folder they are uploaded under in JFrog
         type: string
         required: true
       init-name-tag:
@@ -102,6 +106,7 @@ jobs:
       jf-build: ${{ env.BUILD_NAME }}:${{ github.run_number }}
     env:
       VERSION: ${{ inputs.version }}
+      ARTIFACT_VERSION: ${{ inputs.artifact-version }}
       BUILD_NAME: ako-helm-charts
       OPERATOR_IMG: ${{ needs.operator-image.outputs.immutable-tag }}
     steps:
@@ -143,7 +148,7 @@ jobs:
       - name: Package charts
         run: |
           for chart in helm-charts/*/; do
-            helm package "$chart" --version "$VERSION" --app-version "$VERSION" --destination dist
+            helm package "$chart" --version "$ARTIFACT_VERSION" --app-version "$VERSION" --destination dist
           done
 
       # Checks the packaged charts, with the image values set above.
@@ -154,11 +159,12 @@ jobs:
             helm template test "$chart" > /dev/null
           done
 
-      # Same layout as the shared deploy workflow: <chart>/<version>/<chart>-<version>.tgz.
-      # --flat stops the local dist/ folder from becoming part of the path.
+      # Same layout as the shared deploy workflow: <chart>/<version>/<chart>-<version>.tgz,
+      # with the timestamped version. --flat stops the local dist/ folder from
+      # becoming part of the path.
       - name: Upload charts to JFrog
         run: |
-          jf rt upload "dist/(*)-${VERSION}.tgz" "platforms-helm-dev-local/{1}/${VERSION}/" --flat \
+          jf rt upload "dist/(*)-${ARTIFACT_VERSION}.tgz" "platforms-helm-dev-local/{1}/${ARTIFACT_VERSION}/" --flat \
             --build-name="$BUILD_NAME" --build-number="$GITHUB_RUN_NUMBER" --project=platforms
           jf rt build-publish "$BUILD_NAME" "$GITHUB_RUN_NUMBER" --project=platforms
 
@@ -173,6 +179,7 @@ jobs:
       jf-build: ${{ env.BUILD_NAME }}:${{ github.run_number }}
     env:
       VERSION: ${{ inputs.version }}
+      ARTIFACT_VERSION: ${{ inputs.artifact-version }}
       BUILD_NAME: ako-olm-manifests
     steps:
       - name: Harden the runner (Audit all outbound calls)
@@ -219,13 +226,13 @@ jobs:
 
       # The manifests are what the Red Hat community operators PR needs, so they
       # travel in the release bundle, as one zip of bundle/ (manifests/ and
-      # metadata/ at its root) under aerospike-kubernetes-operator/<version>/.
+      # metadata/ at its root) under aerospike-kubernetes-operator/<version>-<timestamp>/.
       - name: Upload bundle manifests to JFrog
         if: inputs.publish-manifests
         run: |
-          zip_file="aerospike-kubernetes-operator-olm-${VERSION}.zip"
+          zip_file="aerospike-kubernetes-operator-olm-${ARTIFACT_VERSION}.zip"
           (cd bundle && zip -qr "../$zip_file" .)
-          jf rt upload "$zip_file" "platforms-generic-dev-local/aerospike-kubernetes-operator/${VERSION}/" --flat \
+          jf rt upload "$zip_file" "platforms-generic-dev-local/aerospike-kubernetes-operator/${ARTIFACT_VERSION}/" --flat \
             --build-name="$BUILD_NAME" --build-number="$GITHUB_RUN_NUMBER" --project=platforms
           jf rt build-publish "$BUILD_NAME" "$GITHUB_RUN_NUMBER" --project=platforms
 
