@@ -2233,6 +2233,67 @@ var _ = Describe("AerospikeCluster validation", func() {
 			})
 		})
 
+		Context("spec.image (federal to enterprise)", func() {
+			// createFederalCluster deploys a PKIOnly federal cluster with the given version.
+			createFederalCluster := func(version string) {
+				GinkgoHelper()
+
+				aeroCluster := testCluster.CreatePKIAuthEnabledCluster(updateValidationClusterNamespacedName, 2)
+				aeroCluster.Spec.Image = testutil.BaseFederalImage + ":" + version
+				Expect(envtests.K8sClient.Create(ctx, aeroCluster)).To(Succeed())
+			}
+
+			// updateToEnterprise changes the image to enterprise with the same version.
+			// If enforceFIPS is true, it also sets service.enforce-fips in the cluster config.
+			updateToEnterprise := func(version string, enforceFIPS bool) error {
+				GinkgoHelper()
+
+				current, err := testCluster.GetCluster(envtests.K8sClient, ctx, updateValidationClusterNamespacedName)
+				Expect(err).ToNot(HaveOccurred())
+
+				current.Spec.Image = testutil.BaseEnterpriseImage + ":" + version
+
+				if enforceFIPS {
+					serviceConf := current.Spec.AerospikeConfig.Value[asdbv1.ConfKeyService].(map[string]interface{})
+					serviceConf[asdbv1.ConfKeyEnforceFIPS] = true
+				}
+
+				return envtests.K8sClient.Update(ctx, current)
+			}
+
+			Context("negative", func() {
+				It("rejects enterprise version below 8.2.1", func() {
+					createFederalCluster("8.2.0.0")
+
+					err := updateToEnterprise("8.2.0.0", false)
+					Expect(err).To(HaveOccurred())
+					envtests.NewStatusErrorMatcher().
+						WithMessageSubstrings(testutil.WebhookErrorPrefix,
+							"federal to enterprise edition upgrade requires Enterprise Edition version 8.2.1.0 or later").
+						Validate(err)
+				})
+
+				It("rejects when enforce-fips is not set", func() {
+					createFederalCluster("8.2.1.0")
+
+					err := updateToEnterprise("8.2.1.0", false)
+					Expect(err).To(HaveOccurred())
+					envtests.NewStatusErrorMatcher().
+						WithMessageSubstrings(testutil.WebhookErrorPrefix,
+							"federal to enterprise edition upgrade requires service.enforce-fips set to true").
+						Validate(err)
+				})
+			})
+
+			Context("positive", func() {
+				It("allows enterprise 8.2.1 with enforce-fips set", func() {
+					createFederalCluster("8.2.1.0")
+
+					Expect(updateToEnterprise("8.2.1.0", true)).To(Succeed())
+				})
+			})
+		})
+
 		Context("spec.size", func() {
 			BeforeEach(func() {
 				aeroCluster := testCluster.CreateDummyAerospikeCluster(updateValidationClusterNamespacedName, 3)

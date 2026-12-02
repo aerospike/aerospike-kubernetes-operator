@@ -243,7 +243,7 @@ func (acv *AerospikeClusterCustomValidator) ValidateUpdate(_ context.Context,
 		return warnings, err
 	}
 
-	if err := validateImageUpdate(oldObject.Spec.Image, aerospikeCluster.Spec.Image); err != nil {
+	if err := validateImageUpdate(oldObject.Spec.Image, &aerospikeCluster.Spec); err != nil {
 		return warnings, err
 	}
 
@@ -596,13 +596,47 @@ func validateAccessControlUpdate(
 	return validateUsersAuthModeUpdate(oldUsers, newUsers)
 }
 
-func validateImageUpdate(oldImage, newImage string) error {
+func validateImageUpdate(oldImage string, newSpec *asdbv1.AerospikeClusterSpec) error {
+	newImage := newSpec.Image
+
 	if isEnterprise(oldImage) && asdbv1.IsFederal(newImage) {
 		return fmt.Errorf("enterprise to federal edition upgrade is not supported")
 	}
 
 	if asdbv1.IsFederal(oldImage) && isEnterprise(newImage) {
-		return fmt.Errorf("federal to enterprise edition upgrade is not supported")
+		return validateFederalToEnterpriseUpdate(newSpec)
+	}
+
+	return nil
+}
+
+// validateFederalToEnterpriseUpdate allows a federal to enterprise image change only when
+// the enterprise version supports FIPS mode and service.enforce-fips is true.
+// The federal image always runs in FIPS mode. Enterprise follows the host, so without
+// enforce-fips it would silently run without FIPS on a host that isn't in FIPS mode.
+func validateFederalToEnterpriseUpdate(newSpec *asdbv1.AerospikeClusterSpec) error {
+	version, err := asdbv1.GetImageVersion(newSpec.Image)
+	if err != nil {
+		return err
+	}
+
+	val, err := lib.CompareVersions(version, minVersionForFederalToEnterprise)
+	if err != nil {
+		return fmt.Errorf("failed to compare Aerospike server version: %w", err)
+	}
+
+	if val < 0 {
+		return fmt.Errorf(
+			"federal to enterprise edition upgrade requires Enterprise Edition version %s or later (found version %s)",
+			minVersionForFederalToEnterprise, version,
+		)
+	}
+
+	// validateRackConfig already ensures enforce-fips is the same in all racks.
+	if !asdbv1.IsFIPSEnforced(newSpec) {
+		return fmt.Errorf(
+			"federal to enterprise edition upgrade requires service.%s set to true", asdbv1.ConfKeyEnforceFIPS,
+		)
 	}
 
 	return nil
@@ -1392,6 +1426,7 @@ func validateRackConfig(aslog logr.Logger, cluster *asdbv1.AerospikeCluster,
 
 	rackMap := map[int]bool{}
 	migrateFillDelaySet := sets.Set[uint32]{}
+	enforceFIPSSet := sets.Set[bool]{}
 
 	var racksBlockedFromRoster int
 
@@ -1480,6 +1515,11 @@ func validateRackConfig(aslog logr.Logger, cluster *asdbv1.AerospikeCluster,
 
 		migrateFillDelaySet.Insert(uint32(migrateFillDelay)) //nolint:gosec // migrate-fill-delay is bounded by uint32 range
 
+		// An unset enforce-fips counts as false.
+		serviceConf, _ := rack.AerospikeConfig.Value[asdbv1.ConfKeyService].(map[string]interface{})
+		enforceFIPS, _ := serviceConf[asdbv1.ConfKeyEnforceFIPS].(bool)
+		enforceFIPSSet.Insert(enforceFIPS)
+
 		if asdbv1.GetBool(rack.ForceBlockFromRoster) {
 			racksBlockedFromRoster++
 		}
@@ -1492,6 +1532,10 @@ func validateRackConfig(aslog logr.Logger, cluster *asdbv1.AerospikeCluster,
 	// If len of migrateFillDelaySet is more than 1, it means that different migrate-fill-delay is set across racks
 	if migrateFillDelaySet.Len() > 1 {
 		return warnings, fmt.Errorf("migrate-fill-delay value should be same across all racks")
+	}
+
+	if enforceFIPSSet.Len() > 1 {
+		return warnings, fmt.Errorf("%s value should be same across all racks", asdbv1.ConfKeyEnforceFIPS)
 	}
 
 	// Validate batch upgrade/restart param

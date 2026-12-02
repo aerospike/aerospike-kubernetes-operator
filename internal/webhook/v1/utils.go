@@ -8,6 +8,7 @@ const (
 	minInitVersionForDynamicConf           = "2.2.0"
 	minVersionForEnterprisePKIOnlyAuthMode = "8.1.0.0"
 	minVersionForCgroupMemTracking         = "8.1.2.0"
+	minVersionForFederalToEnterprise       = "8.2.1.0"
 )
 
 func getContainerNames(containers []v1.Container) []string {

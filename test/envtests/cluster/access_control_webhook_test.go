@@ -145,6 +145,17 @@ func networkTLSConfigSecondTLSEntryCAPathOnly() map[string]interface{} {
 // fipsTestImage is the first server version that accepts service.enforce-fips.
 var fipsTestImage = testutil.BaseEnterpriseImage + ":8.2.1.0"
 
+// enforceFIPSRackConfig returns a rack aerospikeConfig that sets service.enforce-fips to true.
+func enforceFIPSRackConfig() *asdbv1.AerospikeConfigSpec {
+	return &asdbv1.AerospikeConfigSpec{
+		Value: map[string]interface{}{
+			asdbv1.ConfKeyService: map[string]interface{}{
+				asdbv1.ConfKeyEnforceFIPS: true,
+			},
+		},
+	}
+}
+
 // tlsCertKeyParityWebhookSubstrings matches admission errors for pkg/validation cert-file/key-file parity (KO-537).
 var tlsCertKeyParityWebhookSubstrings = []string{
 	"\"vaerospikecluster.kb.io\"",
@@ -877,7 +888,7 @@ var _ = Describe("AerospikeCluster access control validation (envtests)", func()
 						Validate(err)
 				})
 
-				It("fails if enforce-fips is true only in a rack and auth mode of a user is not PKIOnly", func() {
+				It("fails if enforce-fips is true in rack configs and auth mode of a user is not PKIOnly", func() {
 					accessControl := &asdbv1.AerospikeAccessControlSpec{
 						Users: []asdbv1.AerospikeUserSpec{
 							{
@@ -899,17 +910,8 @@ var _ = Describe("AerospikeCluster access control validation (envtests)", func()
 					)
 					aeroCluster.Spec.Image = fipsTestImage
 					aeroCluster.Spec.RackConfig.Racks = []asdbv1.Rack{
-						{ID: 1},
-						{
-							ID: 2,
-							InputAerospikeConfig: &asdbv1.AerospikeConfigSpec{
-								Value: map[string]interface{}{
-									asdbv1.ConfKeyService: map[string]interface{}{
-										asdbv1.ConfKeyEnforceFIPS: true,
-									},
-								},
-							},
-						},
+						{ID: 1, InputAerospikeConfig: enforceFIPSRackConfig()},
+						{ID: 2, InputAerospikeConfig: enforceFIPSRackConfig()},
 					}
 
 					err := envtests.K8sClient.Create(ctx, aeroCluster)
@@ -918,6 +920,23 @@ var _ = Describe("AerospikeCluster access control validation (envtests)", func()
 					envtests.NewStatusErrorMatcher().
 						WithMessageSubstrings(testutil.WebhookErrorPrefix,
 							"authMode for all users must be PKIOnly when service.enforce-fips is true").
+						Validate(err)
+				})
+
+				It("fails if enforce-fips is true in only one rack", func() {
+					aeroCluster := testCluster.CreatePKIAuthEnabledCluster(clusterNamespacedName, 2)
+					aeroCluster.Spec.Image = fipsTestImage
+					aeroCluster.Spec.RackConfig.Racks = []asdbv1.Rack{
+						{ID: 1},
+						{ID: 2, InputAerospikeConfig: enforceFIPSRackConfig()},
+					}
+
+					err := envtests.K8sClient.Create(ctx, aeroCluster)
+					Expect(err).To(HaveOccurred())
+
+					envtests.NewStatusErrorMatcher().
+						WithMessageSubstrings(testutil.WebhookErrorPrefix,
+							"enforce-fips value should be same across all racks").
 						Validate(err)
 				})
 
