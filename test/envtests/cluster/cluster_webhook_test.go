@@ -632,7 +632,7 @@ var _ = Describe("AerospikeCluster validation", func() {
 					func(indexKey string, mounts []interface{}, msgSubs ...string) {
 						aeroCluster := testCluster.CreateDummyAerospikeCluster(clusterNamespacedName, 2)
 						aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyNamespace] = []interface{}{
-							apNamespaceMemoryWithIndexMounts("test", 2, indexKey, mounts),
+							apNamespaceDeviceWithIndexMounts("test", 2, indexKey, mounts),
 						}
 
 						err := envtests.K8sClient.Create(ctx, aeroCluster)
@@ -658,7 +658,7 @@ var _ = Describe("AerospikeCluster validation", func() {
 				It("allows sindex-type mount backed by a Filesystem volume", func() {
 					aeroCluster := testCluster.CreateDummyAerospikeCluster(clusterNamespacedName, 2)
 					aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyNamespace] = []interface{}{
-						apNamespaceMemoryWithIndexMounts("test", 2, asdbv1.ConfKeySindexType,
+						apNamespaceDeviceWithIndexMounts("test", 2, asdbv1.ConfKeySindexType,
 							[]interface{}{"/opt/aerospike"}),
 					}
 
@@ -2911,7 +2911,7 @@ var _ = Describe("AerospikeCluster validation", func() {
 					Expect(err).ToNot(HaveOccurred())
 
 					currentNamespaces := current.Spec.AerospikeConfig.Value[asdbv1.ConfKeyNamespace].([]interface{})
-					currentNamespaces[0] = apNamespaceMemoryWithIndexMounts("test", 2, asdbv1.ConfKeySindexType,
+					currentNamespaces[0] = apNamespaceDeviceWithIndexMounts("test", 2, asdbv1.ConfKeySindexType,
 						[]interface{}{"/mnt/sindex"})
 
 					err = envtests.K8sClient.Update(ctx, current)
@@ -2945,6 +2945,11 @@ var _ = Describe("AerospikeCluster validation", func() {
 				Expect(current.DeletionTimestamp).ToNot(BeNil())
 			})
 
+			// Runs before the outer AfterEach, which waits for the cluster to be gone.
+			AfterEach(func() {
+				removeHoldFinalizer(ctx, updateValidationClusterNamespacedName)
+			})
+
 			It("rejects a spec change that fails validation", func() {
 				current.Spec.Image = "aerospike/aerospike-server-enterprise:5.0.0.0"
 
@@ -2954,12 +2959,6 @@ var _ = Describe("AerospikeCluster validation", func() {
 				envtests.NewStatusErrorMatcher().
 					WithMessageSubstrings(testutil.WebhookErrorPrefix, "image version 5.0.0.0 not supported").
 					Validate(err)
-
-				removeHoldFinalizer(ctx, updateValidationClusterNamespacedName)
-			})
-
-			It("lets the finalizer be removed so the deletion completes", func() {
-				removeHoldFinalizer(ctx, updateValidationClusterNamespacedName)
 			})
 		})
 

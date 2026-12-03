@@ -770,7 +770,8 @@ func IsShMemIndexTypeNamespace(namespaceConf map[string]interface{}) bool {
 	return IsShMemIndexType(namespaceConf, asdbv1.ConfKeyIndexType)
 }
 
-// IndexTypeKeys are the namespace index config keys whose mounts must be backed by spec.storage.
+// IndexTypeKeys are the namespace index config keys (index-type, sindex-type) whose mounts are
+// validated when the type is not shmem.
 var IndexTypeKeys = []string{asdbv1.ConfKeyIndexType, asdbv1.ConfKeySindexType}
 
 // IsShMemIndexType returns true if the namespace index config under indexKey

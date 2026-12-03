@@ -7,6 +7,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -68,12 +69,12 @@ func apNamespaceMemoryDataSizeOnly(name string, rf int) map[string]interface{} {
 	}
 }
 
-// apNamespaceMemoryWithIndexMounts returns an AP in-memory namespace whose indexKey
-// (index-type or sindex-type) is flash with the given mounts.
-func apNamespaceMemoryWithIndexMounts(
+// apNamespaceDeviceWithIndexMounts returns an AP namespace with data on the device storage-engine and
+// its indexKey (index-type or sindex-type) on flash with the given mounts.
+func apNamespaceDeviceWithIndexMounts(
 	name string, rf int, indexKey string, mounts []interface{},
 ) map[string]interface{} {
-	ns := apNamespaceMemoryDataSizeOnly(name, rf)
+	ns := apNamespaceDeviceWithPath(name, rf, testutil.DefaultDevicePath)
 	ns[indexKey] = map[string]interface{}{
 		"type":          "flash",
 		"mounts":        mounts,
@@ -231,17 +232,22 @@ func deleteCluster(ctx context.Context, nsName types.NamespacedName) {
 }
 
 // removeHoldFinalizer clears the finalizers of a cluster that is being deleted and waits for it to go.
+// It is a no-op when the cluster is already gone.
 func removeHoldFinalizer(ctx context.Context, nsName types.NamespacedName) {
 	current, err := testCluster.GetCluster(envtests.K8sClient, ctx, nsName)
+	if apierrors.IsNotFound(err) {
+		return
+	}
+
 	Expect(err).ToNot(HaveOccurred())
 
 	current.Finalizers = nil
 	Expect(envtests.K8sClient.Update(ctx, current)).To(Succeed())
 
-	Eventually(func() error {
+	Eventually(func() bool {
 		_, err := testCluster.GetCluster(envtests.K8sClient, ctx, nsName)
-		return err
-	}).ShouldNot(Succeed())
+		return apierrors.IsNotFound(err)
+	}).Should(BeTrue())
 }
 
 func patchFirstPVStorageClassSpec(storage *asdbv1.AerospikeStorageSpec) {

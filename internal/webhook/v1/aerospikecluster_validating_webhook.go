@@ -2098,7 +2098,7 @@ func validateNamespaceConfig(
 			if nsIndexStorage, ok := nsConf[indexKey]; ok {
 				if mounts, ok := nsIndexStorage.(map[string]interface{})[asdbv1.ConfKeyMounts]; ok {
 					for _, mount := range mounts.([]interface{}) {
-						// Namespace index mount should be present in filesystem config section
+						// Namespace index/sindex mount should be present in filesystem config section
 						if !utils.ContainsString(fileStorageList, mount.(string)) {
 							return fmt.Errorf(
 								"namespace %s mount %v not found in Storage config %v",
