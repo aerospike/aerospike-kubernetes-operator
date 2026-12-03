@@ -6,7 +6,8 @@ present from the first reconcile. The files in this directory make the Datadog C
 `kubernetes_state_core` check (kube-state-metrics custom-resource-state) export them as metrics, so you can
 alert on an operation that has been running too long. No AKO code or configuration change is needed.
 
-This directory is not part of `config/monitoring/kustomization.yaml`; install it separately.
+This directory is not part of `config/monitoring/kustomization.yaml`, so `kubectl apply -k config/monitoring`
+does not apply it. Install it separately, only if you use Datadog.
 
 | File | Use |
 |---|---|
@@ -96,11 +97,16 @@ take between batches. A scale-down waits for data to migrate off every removed p
 every pod, so both get a longer window than a rolling restart here. Tune each window to the longest healthy
 operation you see on your clusters. `scalingup` and `rackrevisionrollingout` use the same form.
 
-`Ready` not `True` (`False` or `Unknown`) for more than 30 minutes, excluding paused clusters:
+`Ready` not `True` (`False` or `Unknown`) for more than 30 minutes with no operation running, excluding paused
+clusters:
 
 ```
-max(last_30m):max:kubernetes_state_customresource.aerospikecluster_status_condition{type:ready,status:true} by {kube_cluster_name,cluster_namespace,cluster_name} + max:kubernetes_state_customresource.aerospikecluster_status_condition{type:paused,status:true} by {kube_cluster_name,cluster_namespace,cluster_name} < 1
+max(last_30m):max:kubernetes_state_customresource.aerospikecluster_status_condition{type:ready,status:true} by {kube_cluster_name,cluster_namespace,cluster_name} + max:kubernetes_state_customresource.aerospikecluster_status_condition{type:paused,status:true} by {kube_cluster_name,cluster_namespace,cluster_name} + max:kubernetes_state_customresource.aerospikecluster_status_condition{type IN (rollingrestart,upgrading,scalingup,scalingdown,rackrevisionrollingout),status:true} by {kube_cluster_name,cluster_namespace,cluster_name} < 1
 ```
+
+`Ready` stays `False` until a reconcile completes, so it is `False` for the whole of a long operation. The
+operation term leaves those to the operation monitors above. A failed operation keeps its condition `True`, so it
+is also reported by its operation monitor, not by this one.
 
 - **Paused clusters.** While `spec.paused` is true AKO does not reconcile, and an operation condition that was
   `True` stays `True` with its original `lastTransitionTime`. Without the `paused` term the monitor fires on a

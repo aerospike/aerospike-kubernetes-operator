@@ -595,8 +595,8 @@ func (r *SingleClusterReconciler) isPodUpgraded(pod *corev1.Pod) bool {
 	return r.isPodOnDesiredImage(pod, false)
 }
 
-// isParkedPodUpgrade reports whether the replacement of a parked pod gets a new image. It compares with the
-// StatefulSet template, not spec.image, because parked pods are deleted before the StatefulSet is updated.
+// isParkedPodUpgrade reports whether deleting a parked pod changes its image. It compares with the StatefulSet
+// template, which the replacement pod is created from; the template may still differ from spec.image here.
 func (r *SingleClusterReconciler) isParkedPodUpgrade(
 	ctx context.Context, rackState *RackState, pod *corev1.Pod,
 ) bool {
