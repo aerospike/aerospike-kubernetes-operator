@@ -28,6 +28,13 @@ if [ "$permission" != admin ] && [ "$permission" != write ]; then
   fail "@$COMMENTER has $permission access, and /ok-to-test needs write access."
 fi
 
+# A PR from a branch in this repo already runs ci.yaml on its own, so skip it.
+cross_repo=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json isCrossRepository --jq .isCrossRepository)
+if [ "$cross_repo" != true ]; then
+  echo "::notice::PR $PR isn't from a fork, so CI already runs on it. Skipping."
+  exit 0
+fi
+
 # The comment must be "/ok-to-test <full 40-character SHA>".
 # Trailing spaces and newlines are allowed.
 pattern='^/ok-to-test +([0-9a-f]{40})[[:space:]]*$'

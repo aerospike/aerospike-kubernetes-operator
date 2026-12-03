@@ -17,6 +17,8 @@
 # it with our secrets. A PR based on an older master is refused too, so CI
 # never runs an old ci.yaml. Rebase it and comment again.
 #
+# A PR from a branch in this repo is skipped. ci.yaml already runs on it.
+#
 # If CI can't be started, it comments the reason on the PR.
 
 name: Fork PR approval
