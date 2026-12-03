@@ -34,6 +34,8 @@ const (
 	BackupServiceCRDSchemaErrorPrefix = "AerospikeBackupService.asdb.aerospike.com"
 	BackupServiceWebhookErrorPrefix   = "vaerospikebackupservice.kb.io"
 	RestoreCRDSchemaErrorPrefix       = "AerospikeRestore.asdb.aerospike.com"
+	// RespServerVersion is the minimum Aerospike server version that supports the resp preview feature.
+	RespServerVersion = "8.2.2.0"
 )
 
 var (

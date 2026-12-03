@@ -37,6 +37,8 @@ const (
 
 	InfoPortName = "info"
 
+	RespPortName = "resp"
+
 	DefaultFailedPodGracePeriodSeconds = 60
 	RequeueIntervalSeconds10           = 10
 	RequeueIntervalSeconds60           = 60
@@ -110,6 +112,10 @@ const (
 	ConfKeyMigrateFillDelay           = "migrate-fill-delay"
 	ConfKeyServiceIndexCheckpointPath = "index-checkpoint-path"
 
+	// resp section keys.
+	ConfKeyResp             = "resp"
+	ConfKeyRespPasswordFile = "password-file"
+
 	// Defaults.
 	DefaultWorkDirectory = "/opt/aerospike"
 )
@@ -150,6 +156,7 @@ const (
 // Preview feature names recognized by the server's --preview flag.
 const (
 	PreviewFeatureIndexCheckpoint = "index-checkpoint"
+	PreviewFeatureResp            = "resp"
 )
 
 // PreviewFeatureInfo describes the server version range for a preview feature.
@@ -165,6 +172,7 @@ type PreviewFeatureInfo struct {
 // becomes an error, so setting GAVersion does not change which flags the operator passes.
 var PreviewFeatureVersions = map[string]PreviewFeatureInfo{
 	PreviewFeatureIndexCheckpoint: {MinVersion: "8.2.0.0", GAVersion: ""},
+	PreviewFeatureResp:            {MinVersion: "8.2.2.0", GAVersion: ""},
 }
 
 // GetConfiguredWorkDirectory returns the Aerospike work directory configured in aerospikeConfig.
@@ -561,6 +569,18 @@ func GetFabricPort(aeroConf *AerospikeConfigSpec) *int32 {
 
 func GetAdminPort(aeroConf *AerospikeConfigSpec) *int32 {
 	return GetPortFromConfig(aeroConf, ConfKeyNetworkAdmin, ConfKeyPort)
+}
+
+// GetRespPort returns resp.port. The resp context is top-level, not under network.
+func GetRespPort(aeroConf *AerospikeConfigSpec) *int32 {
+	if respConf, ok := aeroConf.Value[ConfKeyResp].(map[string]interface{}); ok {
+		if port, ok := respConf[ConfKeyPort]; ok {
+			intPort := int32(port.(float64))
+			return &intPort
+		}
+	}
+
+	return nil
 }
 
 func GetPortFromConfig(

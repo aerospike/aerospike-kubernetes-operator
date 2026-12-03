@@ -1779,6 +1779,16 @@ func getSTSContainerPort(
 
 	sort.Strings(portNames)
 
+	// Single pod per host. Enable hostPort setting
+	// when pod only network is not defined.
+	// The hostPort setting applies to the Kubernetes containers.
+	// The container port will be exposed to the external network at <hostIP>:<hostPort>,
+	// where the hostIP is the IP address of the Kubernetes node where
+	// the container is running and the hostPort is the port requested by the user.
+	// networkLoadBalancer uses the per-pod NodePort Service instead, so hostPort stays unset.
+	hostPortAllowed := !asdbv1.GetBool(multiPodPerHost) && !podOnlyNetwork &&
+		!aeroNetworkPolicy.UsesNetworkLoadBalancer()
+
 	for _, portName := range portNames {
 		portInfo := defaultContainerPorts[portName]
 		configPort := asdbv1.GetPortFromConfig(
@@ -1794,15 +1804,23 @@ func getSTSContainerPort(
 			ContainerPort: *configPort,
 			Protocol:      corev1.ProtocolTCP,
 		}
-		// Single pod per host. Enable hostPort setting
-		// when pod only network is not defined.
-		// The hostPort setting applies to the Kubernetes containers.
-		// The container port will be exposed to the external network at <hostIP>:<hostPort>,
-		// where the hostIP is the IP address of the Kubernetes node where
-		// the container is running and the hostPort is the port requested by the user.
-		// networkLoadBalancer uses the per-pod NodePort Service instead, so hostPort stays unset.
-		if !asdbv1.GetBool(multiPodPerHost) && portInfo.exposedOnHost && !podOnlyNetwork &&
-			!aeroNetworkPolicy.UsesNetworkLoadBalancer() {
+
+		if hostPortAllowed && portInfo.exposedOnHost {
+			containerPort.HostPort = containerPort.ContainerPort
+		}
+
+		ports = append(ports, containerPort)
+	}
+
+	// The resp context is top-level, not under network, so it isn't in defaultContainerPorts.
+	if respPort := asdbv1.GetRespPort(aeroConf); respPort != nil {
+		containerPort := corev1.ContainerPort{
+			Name:          asdbv1.RespPortName,
+			ContainerPort: *respPort,
+			Protocol:      corev1.ProtocolTCP,
+		}
+
+		if hostPortAllowed {
 			containerPort.HostPort = containerPort.ContainerPort
 		}
 

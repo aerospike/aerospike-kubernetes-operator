@@ -1758,7 +1758,49 @@ func validatePreviewFeatures(cluster *asdbv1.AerospikeCluster, version string) (
 		}
 	}
 
+	for idx := range cluster.Spec.RackConfig.Racks {
+		rack := &cluster.Spec.RackConfig.Racks[idx]
+
+		if err := validateRespConfig(
+			rack.AerospikeConfig.Value, enabledSet.Has(asdbv1.PreviewFeatureResp),
+		); err != nil {
+			return warnings, err
+		}
+	}
+
 	return warnings, nil
+}
+
+// validateRespConfig rejects a resp section without the "resp" preview feature, and a resp
+// section without password-file when security is configured - the server refuses to start
+// in both cases.
+func validateRespConfig(config map[string]interface{}, respEnabled bool) error {
+	respConfIface, ok := config[asdbv1.ConfKeyResp]
+	if !ok {
+		return nil
+	}
+
+	if !respEnabled {
+		return fmt.Errorf(
+			"aerospikeConfig has %s configured but %q is not listed in spec.previewFeatures",
+			asdbv1.ConfKeyResp, asdbv1.PreviewFeatureResp,
+		)
+	}
+
+	if _, hasSecurity := config[asdbv1.ConfKeySecurity]; !hasSecurity {
+		return nil
+	}
+
+	respConf, _ := respConfIface.(map[string]interface{})
+
+	if pwFile, _ := respConf[asdbv1.ConfKeyRespPasswordFile].(string); pwFile == "" {
+		return fmt.Errorf(
+			"aerospikeConfig.%s needs %s when security is configured",
+			asdbv1.ConfKeyResp, asdbv1.ConfKeyRespPasswordFile,
+		)
+	}
+
+	return nil
 }
 
 // indexCheckpointNamespaceKeys are the namespace-context keys the server gates behind

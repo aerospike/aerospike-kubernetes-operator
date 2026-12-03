@@ -946,6 +946,99 @@ var _ = Describe("AerospikeCluster validation", func() {
 			})
 		})
 
+		Context("spec.aerospikeConfig (resp)", func() {
+			respConfig := func() map[string]interface{} {
+				return map[string]interface{}{
+					"addresses":                    []interface{}{"any"},
+					"port":                         6379,
+					"namespace":                    "test",
+					asdbv1.ConfKeyRespPasswordFile: "/etc/aerospike/secrets/resp-password",
+				}
+			}
+
+			Context("negative", func() {
+				It("rejects resp with server version < "+testutil.RespServerVersion, func() {
+					aeroCluster := testCluster.CreateAerospikeClusterPost640(
+						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointServerVersion),
+					)
+					aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyResp] = respConfig()
+					aeroCluster.Spec.PreviewFeatures = []string{asdbv1.PreviewFeatureResp}
+
+					err := envtests.K8sClient.Create(ctx, aeroCluster)
+					Expect(err).To(HaveOccurred())
+
+					envtests.NewStatusErrorMatcher().
+						WithMessageSubstrings(testutil.WebhookErrorPrefix,
+							"preview feature", "requires server version").
+						Validate(err)
+				})
+
+				It("rejects resp without previewFeatures opt-in", func() {
+					aeroCluster := testCluster.CreateAerospikeClusterPost640(
+						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.RespServerVersion),
+					)
+					aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyResp] = respConfig()
+
+					err := envtests.K8sClient.Create(ctx, aeroCluster)
+					Expect(err).To(HaveOccurred())
+
+					envtests.NewStatusErrorMatcher().
+						WithMessageSubstrings(testutil.WebhookErrorPrefix,
+							"resp", "not listed in spec.previewFeatures").
+						Validate(err)
+				})
+
+				It("rejects resp without password-file when security is configured", func() {
+					aeroCluster := testCluster.CreateAerospikeClusterPost640(
+						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.RespServerVersion),
+					)
+					resp := respConfig()
+					delete(resp, asdbv1.ConfKeyRespPasswordFile)
+					aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyResp] = resp
+					aeroCluster.Spec.PreviewFeatures = []string{asdbv1.PreviewFeatureResp}
+
+					err := envtests.K8sClient.Create(ctx, aeroCluster)
+					Expect(err).To(HaveOccurred())
+
+					envtests.NewStatusErrorMatcher().
+						WithMessageSubstrings(testutil.WebhookErrorPrefix,
+							"needs password-file when security is configured").
+						Validate(err)
+				})
+
+				It("rejects an unknown resp key", func() {
+					aeroCluster := testCluster.CreateAerospikeClusterPost640(
+						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.RespServerVersion),
+					)
+					resp := respConfig()
+					resp["bogus"] = 1
+					aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyResp] = resp
+					aeroCluster.Spec.PreviewFeatures = []string{asdbv1.PreviewFeatureResp}
+
+					err := envtests.K8sClient.Create(ctx, aeroCluster)
+					Expect(err).To(HaveOccurred())
+
+					envtests.NewStatusErrorMatcher().
+						WithMessageSubstrings(testutil.WebhookErrorPrefix,
+							"aerospikeConfig not valid: generated config not valid for version").
+						Validate(err)
+				})
+			})
+
+			Context("positive", func() {
+				It("allows resp with password-file and security for version >= "+
+					testutil.RespServerVersion, func() {
+					aeroCluster := testCluster.CreateAerospikeClusterPost640(
+						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.RespServerVersion),
+					)
+					aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyResp] = respConfig()
+					aeroCluster.Spec.PreviewFeatures = []string{asdbv1.PreviewFeatureResp}
+
+					Expect(envtests.K8sClient.Create(ctx, aeroCluster)).To(Succeed())
+				})
+			})
+		})
+
 		Context("spec.aerospikeConfig (SC in-memory namespaces)", func() {
 			Context("negative", func() {
 				It("rejects pure in-memory SC namespace without index-checkpoint-path", func() {

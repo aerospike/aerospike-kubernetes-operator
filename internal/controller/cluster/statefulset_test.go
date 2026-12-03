@@ -504,3 +504,75 @@ func TestIsPreviewFeaturesUpdated(t *testing.T) {
 		})
 	}
 }
+
+func TestGetSTSContainerPortResp(t *testing.T) {
+	podAndHost := asdbv1.AerospikeNetworkPolicy{
+		AccessType:          asdbv1.AerospikeNetworkTypePod,
+		AlternateAccessType: asdbv1.AerospikeNetworkTypeHostExternal,
+	}
+	podOnly := asdbv1.AerospikeNetworkPolicy{
+		AccessType:          asdbv1.AerospikeNetworkTypePod,
+		AlternateAccessType: asdbv1.AerospikeNetworkTypePod,
+	}
+
+	config := func(withResp bool) *asdbv1.AerospikeConfigSpec {
+		value := map[string]interface{}{
+			"network": map[string]interface{}{
+				"service": map[string]interface{}{"port": float64(3000)},
+			},
+		}
+
+		if withResp {
+			value["resp"] = map[string]interface{}{"port": float64(6379), "namespace": "test"}
+		}
+
+		return &asdbv1.AerospikeConfigSpec{Value: value}
+	}
+
+	findPort := func(ports []corev1.ContainerPort, name string) *corev1.ContainerPort {
+		for i := range ports {
+			if ports[i].Name == name {
+				return &ports[i]
+			}
+		}
+
+		return nil
+	}
+
+	testCases := []struct {
+		name            string
+		policy          asdbv1.AerospikeNetworkPolicy
+		wantHostPort    int32
+		multiPodPerHost bool
+		withResp        bool
+		wantResp        bool
+	}{
+		{name: "no resp context", policy: podAndHost},
+		{name: "one pod per host", policy: podAndHost, withResp: true, wantResp: true, wantHostPort: 6379},
+		{name: "multi pod per host", multiPodPerHost: true, policy: podAndHost, withResp: true, wantResp: true},
+		{name: "pod only network", policy: podOnly, withResp: true, wantResp: true},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ports := getSTSContainerPort(&tc.multiPodPerHost, config(tc.withResp), &tc.policy)
+
+			resp := findPort(ports, asdbv1.RespPortName)
+			if !tc.wantResp {
+				assert.Nil(t, resp)
+				return
+			}
+
+			if assert.NotNil(t, resp) {
+				assert.Equal(t, int32(6379), resp.ContainerPort)
+				assert.Equal(t, tc.wantHostPort, resp.HostPort)
+			}
+
+			// The service port gets a hostPort under the same conditions.
+			service := findPort(ports, asdbv1.ServicePortName)
+			if assert.NotNil(t, service) {
+				assert.Equal(t, tc.wantHostPort != 0, service.HostPort != 0)
+			}
+		})
+	}
+}
