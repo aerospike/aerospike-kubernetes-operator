@@ -555,7 +555,7 @@ func validateNamespaceConfig(
 		return err
 	}
 
-	// Validate index-type
+	// Validate index-type and sindex-type
 	for _, nsConfInterface := range nsConfInterfaceList {
 		nsConf, ok := nsConfInterface.(map[string]interface{})
 		if !ok {
@@ -564,38 +564,40 @@ func validateNamespaceConfig(
 			)
 		}
 
-		if IsShMemIndexTypeNamespace(nsConf) {
-			continue
-		}
+		for _, indexKey := range IndexTypeKeys {
+			if IsShMemIndexType(nsConf, indexKey) {
+				continue
+			}
 
-		if nsIndexStorage, ok := nsConf[asdbv1.ConfKeyIndexType]; ok {
-			if mounts, ok := nsIndexStorage.(map[string]interface{})[asdbv1.ConfKeyMounts]; ok {
-				if mounts == nil {
-					return fmt.Errorf(
-						"namespace index-type mounts cannot be nil %v",
-						nsIndexStorage,
-					)
-				}
-
-				if _, ok := mounts.([]interface{}); !ok {
-					return fmt.Errorf(
-						"namespace index-type mounts format not valid %v",
-						nsIndexStorage,
-					)
-				}
-
-				if len(mounts.([]interface{})) == 0 {
-					return fmt.Errorf(
-						"no mounts for namespace index-type %v", nsIndexStorage,
-					)
-				}
-
-				for _, mount := range mounts.([]interface{}) {
-					if _, ok := mount.(string); !ok {
+			if nsIndexStorage, ok := nsConf[indexKey]; ok {
+				if mounts, ok := nsIndexStorage.(map[string]interface{})[asdbv1.ConfKeyMounts]; ok {
+					if mounts == nil {
 						return fmt.Errorf(
-							"namespace index-type mount not valid string %v",
-							mount,
+							"namespace %s mounts cannot be nil %v",
+							indexKey, nsIndexStorage,
 						)
+					}
+
+					if _, ok := mounts.([]interface{}); !ok {
+						return fmt.Errorf(
+							"namespace %s mounts format not valid %v",
+							indexKey, nsIndexStorage,
+						)
+					}
+
+					if len(mounts.([]interface{})) == 0 {
+						return fmt.Errorf(
+							"no mounts for namespace %s %v", indexKey, nsIndexStorage,
+						)
+					}
+
+					for _, mount := range mounts.([]interface{}) {
+						if _, ok := mount.(string); !ok {
+							return fmt.Errorf(
+								"namespace %s mount not valid string %v",
+								indexKey, mount,
+							)
+						}
 					}
 				}
 			}
@@ -763,10 +765,21 @@ func IsDeviceOrPmemNamespace(namespaceConf map[string]interface{}) bool {
 // is the in-memory shmem type. A missing index-type is treated as shmem.
 // Returns false for pmem and flash, both of which require mount paths to be
 // declared in spec.storage.
+// Kept for external importers of this package; use IsShMemIndexType in new code.
 func IsShMemIndexTypeNamespace(namespaceConf map[string]interface{}) bool {
-	storage, ok := namespaceConf[asdbv1.ConfKeyIndexType]
+	return IsShMemIndexType(namespaceConf, asdbv1.ConfKeyIndexType)
+}
+
+// IndexTypeKeys are the namespace index config keys (index-type, sindex-type) whose mounts are
+// validated when the type is not shmem.
+var IndexTypeKeys = []string{asdbv1.ConfKeyIndexType, asdbv1.ConfKeySindexType}
+
+// IsShMemIndexType returns true if the namespace index config under indexKey
+// (index-type or sindex-type) is the in-memory shmem type. A missing key is treated as shmem.
+func IsShMemIndexType(namespaceConf map[string]interface{}, indexKey string) bool {
+	storage, ok := namespaceConf[indexKey]
 	if !ok {
-		// missing index-type is the default in-memory shmem.
+		// missing index config is the default in-memory shmem.
 		return true
 	}
 

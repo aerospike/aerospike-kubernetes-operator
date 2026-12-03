@@ -626,6 +626,56 @@ var _ = Describe("AerospikeCluster validation", func() {
 			})
 		})
 
+		Context("spec.aerospikeConfig (index-type and sindex-type mounts)", func() {
+			Context("negative", func() {
+				DescribeTable("rejects index mounts not backed by spec.storage",
+					func(indexKey string, mounts []interface{}, msgSubs ...string) {
+						aeroCluster := testCluster.CreateDummyAerospikeCluster(clusterNamespacedName, 2)
+						aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyNamespace] = []interface{}{
+							apNamespaceDeviceWithIndexMounts("test", 2, indexKey, mounts),
+						}
+
+						err := envtests.K8sClient.Create(ctx, aeroCluster)
+						Expect(err).To(HaveOccurred())
+
+						envtests.NewStatusErrorMatcher().
+							WithMessageSubstrings(append([]string{testutil.WebhookErrorPrefix}, msgSubs...)...).
+							Validate(err)
+					},
+					Entry("index-type mount not in storage", asdbv1.ConfKeyIndexType,
+						[]interface{}{"/mnt/index"},
+						"namespace index-type mount /mnt/index not found in Storage config"),
+					Entry("sindex-type mount not in storage", asdbv1.ConfKeySindexType,
+						[]interface{}{"/mnt/sindex"},
+						"namespace sindex-type mount /mnt/sindex not found in Storage config"),
+					Entry("sindex-type with empty mounts", asdbv1.ConfKeySindexType,
+						[]interface{}{},
+						"no mounts for namespace sindex-type"),
+				)
+			})
+
+			Context("positive", func() {
+				It("allows sindex-type mount backed by a Filesystem volume", func() {
+					aeroCluster := testCluster.CreateDummyAerospikeCluster(clusterNamespacedName, 2)
+					aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyNamespace] = []interface{}{
+						apNamespaceDeviceWithIndexMounts("test", 2, asdbv1.ConfKeySindexType,
+							[]interface{}{"/opt/aerospike"}),
+					}
+
+					Expect(envtests.K8sClient.Create(ctx, aeroCluster)).To(Succeed())
+				})
+
+				It("allows sindex-type shmem without mounts", func() {
+					aeroCluster := testCluster.CreateDummyAerospikeCluster(clusterNamespacedName, 2)
+					ns := apNamespaceMemoryDataSizeOnly("test", 2)
+					ns[asdbv1.ConfKeySindexType] = map[string]interface{}{"type": "shmem"}
+					aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyNamespace] = []interface{}{ns}
+
+					Expect(envtests.K8sClient.Create(ctx, aeroCluster)).To(Succeed())
+				})
+			})
+		})
+
 		Context("spec.aerospikeConfig (index-checkpoint)", func() {
 			Context("negative", func() {
 				It("rejects index-checkpoint-path with server version < "+testutil.IndexCheckpointServerVersion, func() {
@@ -2848,6 +2898,67 @@ var _ = Describe("AerospikeCluster validation", func() {
 						).
 						Validate(err)
 				})
+
+				It("rejects update that adds sindex-type mount not in storage config", func() {
+					aeroCluster := testCluster.CreateDummyAerospikeCluster(updateValidationClusterNamespacedName, 2)
+					aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyNamespace] = []interface{}{
+						apNamespaceMemoryDataSizeOnly("test", 2),
+					}
+
+					Expect(envtests.K8sClient.Create(ctx, aeroCluster)).To(Succeed())
+
+					current, err := testCluster.GetCluster(envtests.K8sClient, ctx, updateValidationClusterNamespacedName)
+					Expect(err).ToNot(HaveOccurred())
+
+					currentNamespaces := current.Spec.AerospikeConfig.Value[asdbv1.ConfKeyNamespace].([]interface{})
+					currentNamespaces[0] = apNamespaceDeviceWithIndexMounts("test", 2, asdbv1.ConfKeySindexType,
+						[]interface{}{"/mnt/sindex"})
+
+					err = envtests.K8sClient.Update(ctx, current)
+					Expect(err).To(HaveOccurred())
+
+					envtests.NewStatusErrorMatcher().
+						WithMessageSubstrings(
+							testutil.WebhookErrorPrefix,
+							"namespace sindex-type mount /mnt/sindex not found in Storage config",
+						).
+						Validate(err)
+				})
+			})
+		})
+
+		Context("while the cluster is being deleted", func() {
+			const holdFinalizer = "test.aerospike.com/hold"
+
+			var current *asdbv1.AerospikeCluster
+
+			BeforeEach(func() {
+				aeroCluster := testCluster.CreateDummyAerospikeCluster(updateValidationClusterNamespacedName, 2)
+				aeroCluster.Finalizers = []string{holdFinalizer}
+				Expect(envtests.K8sClient.Create(ctx, aeroCluster)).To(Succeed())
+				Expect(envtests.K8sClient.Delete(ctx, aeroCluster)).To(Succeed())
+
+				var err error
+
+				current, err = testCluster.GetCluster(envtests.K8sClient, ctx, updateValidationClusterNamespacedName)
+				Expect(err).ToNot(HaveOccurred())
+				Expect(current.DeletionTimestamp).ToNot(BeNil())
+			})
+
+			// Runs before the outer AfterEach, which waits for the cluster to be gone.
+			AfterEach(func() {
+				removeHoldFinalizer(ctx, updateValidationClusterNamespacedName)
+			})
+
+			It("rejects a spec change that fails validation", func() {
+				current.Spec.Image = "aerospike/aerospike-server-enterprise:5.0.0.0"
+
+				err := envtests.K8sClient.Update(ctx, current)
+				Expect(err).To(HaveOccurred())
+
+				envtests.NewStatusErrorMatcher().
+					WithMessageSubstrings(testutil.WebhookErrorPrefix, "image version 5.0.0.0 not supported").
+					Validate(err)
 			})
 		})
 
