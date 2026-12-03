@@ -111,7 +111,8 @@ jobs:
 
       # The backup tests store backups in the aerospike-kubernetes-operator-test
       # bucket, and cleanup-test-namespace.sh empties it. The credentials last
-      # an hour, enough for the backup suites.
+      # an hour, enough for the backup suites. The cleanup at the end gets
+      # its own.
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
@@ -163,6 +164,15 @@ jobs:
           annotate_only: true
           detailed_summary: true
           failed_summary_logs: true
+
+      # The first AWS credentials expire after an hour, and a suite can run
+      # longer. Get fresh ones so the cleanup can empty the S3 bucket.
+      - name: Refresh AWS credentials
+        if: always()
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ secrets.AWS_S3_ROLE_ARN }}
+          aws-region: us-east-1
 
       - name: Clean up test cluster
         if: always()
