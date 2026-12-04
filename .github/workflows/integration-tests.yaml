@@ -136,10 +136,36 @@ jobs:
           aws ecr get-login-password --region ap-south-1 |
             DOCKER_CONFIG="$HOME/.docker-ecr" docker login --username AWS --password-stdin 568976754000.dkr.ecr.ap-south-1.amazonaws.com
 
+      # GitHub masks only the base64 secret, not the decoded file, and these
+      # run logs are public, so mask the decoded file too.
       - name: Write features.conf
         env:
           FEATURES_CONF_B64: ${{ secrets.AKO_FEATURES_CONF_B64 }}
-        run: echo "$FEATURES_CONF_B64" | base64 -d > config/samples/secrets/features.conf
+        run: |
+          file=config/samples/secrets/features.conf
+          echo "$FEATURES_CONF_B64" | base64 -d > "$file"
+
+          # Mask the whole file. The runner also masks each of its lines.
+          # A workflow command value must encode %, CR and LF, % first.
+          content=$(<"$file")
+          content=${content//'%'/'%25'}
+          content=${content//$'\r'/'%0D'}
+          content=${content//$'\n'/'%0A'}
+          echo "::add-mask::$content"
+
+          # A line is masked only as a whole. Mask the values that identify the
+          # license on their own too, in case one is printed apart from its line.
+          values=$(awk '$1 == "serial-number" || $1 == "account-name" || $1 == "account-ID" { print $2 }' "$file" | tr -d '\r')
+
+          # Stop if they're missing, e.g. the file format changed.
+          if [ -z "$values" ]; then
+            echo "::error::Found no serial-number, account-name or account-ID in features.conf"
+            exit 1
+          fi
+
+          while read -r value; do
+            echo "::add-mask::$value"
+          done <<<"$values"
 
       # -s is the JFrog login. It pulls the operator, the bundle and the default
       # init image. -p is the ECR login, used only by the custom init registry
