@@ -1,4 +1,4 @@
-# CI for pull requests, master, the nightly run and approved fork PR commits.
+# CI for pull requests, master and the nightly run.
 # Replaces the Jenkins job.
 #
 #   prepare -> build -> release bundle -> promote to DEV -> integration tests -> promote to TEST (master only)
@@ -30,25 +30,17 @@ on:
   # Nightly run: 20:00 UTC on Monday, Wednesday and Friday
   schedule:
     - cron: "0 20 * * 1,3,5"
-  # fork-pr-approval.yaml dispatches CI on fork-pr/<PR number>-<short SHA> for
-  # a fork PR commit a maintainer approved.
-  workflow_dispatch:
-    inputs:
-      pr-number:
-        description: Number of the fork PR, set by fork-pr-approval.yaml
-        type: string
-        required: false
 
 permissions: {}
 
 # Commits run in parallel, even on the same PR, because each commit's images,
 # charts, build-info and release bundle are named after its version, which
 # includes the SHA, or after the run. Only repeat runs of the same commit wait,
-# oldest first. None are cancelled. Each fork-pr branch holds one commit. Other
-# runs get their own group, so they never wait. The integration tests still
-# run one at a time across all runs, because they share one GKE cluster.
+# oldest first. None are cancelled. Other runs get their own group, so they
+# never wait. The integration tests still run one at a time across all runs,
+# because they share one GKE cluster.
 concurrency:
-  group: ci-${{ github.event.pull_request.head.sha || (startsWith(github.ref_name, 'fork-pr/') && github.ref_name) || github.run_id }}
+  group: ci-${{ github.event.pull_request.head.sha || github.run_id }}
   queue: max
 
 defaults:
@@ -64,9 +56,6 @@ jobs:
   prepare:
     name: Prepare
     # Fork PRs get no secrets or OIDC token, so nothing below can run for them.
-    # After reviewing a fork PR, a maintainer comments /ok-to-test <SHA>, and
-    # fork-pr-approval.yaml pushes its head to fork-pr/<PR number>-<short SHA>
-    # and dispatches CI there.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     permissions:
@@ -100,7 +89,7 @@ jobs:
       - name: Compute version
         id: version
         env:
-          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr-number }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           # Base version from the Makefile, e.g. 4.8.0.
@@ -126,25 +115,14 @@ jobs:
             exit 1
           fi
 
-          # pr-<number> for a pull request or for fork-pr/<number>-<short SHA>, nightly, or
-          # the branch name with anything other than a-z and 0-9 turned into
-          # dashes.
+          # pr-<number> for a pull request, nightly, or the branch name with
+          # anything other than a-z and 0-9 turned into dashes.
           case "$GITHUB_EVENT_NAME" in
             pull_request)
               label="pr-$PR_NUMBER"
               ;;
             schedule)
               label="nightly"
-              ;;
-            workflow_dispatch)
-              # The branch must be fork-pr/<pr-number input>-<short SHA of this commit>,
-              # as fork-pr-approval.yaml names it.
-              if [[ ! "$GITHUB_REF_NAME" =~ ^fork-pr/([0-9]+)-([0-9a-f]{7})$ ]] \
-                || [ "${BASH_REMATCH[1]}" != "$PR_NUMBER" ] || [ "${BASH_REMATCH[2]}" != "${SHA::7}" ]; then
-                echo "::error::$GITHUB_REF_NAME isn't fork-pr/<pr-number>-<short SHA> for pr-number '$PR_NUMBER' and commit ${SHA::7}."
-                exit 1
-              fi
-              label="pr-$PR_NUMBER"
               ;;
             *)
               label=$(echo "$GITHUB_REF_NAME" |
@@ -206,11 +184,10 @@ jobs:
       - name: Select integration tests
         id: tests
         env:
-          # A fork-pr run has no base ref. Fork PRs target master.
-          BASE_REF: ${{ github.base_ref || 'master' }}
+          BASE_REF: ${{ github.base_ref }}
         run: |
-          # Pick suites from the PR's changes, for a PR or a fork-pr run.
-          if [ "$GITHUB_EVENT_NAME" = "pull_request" ] || [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+          # Pick suites from the PR's changes.
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             git diff --name-only "origin/$BASE_REF...HEAD" | hack/ci/select-tests.sh
           else
             hack/ci/select-tests.sh all
@@ -311,11 +288,9 @@ jobs:
       target-stage: TEST                                           # Stage to promote to
       runs-on: ubuntu-24.04                                        # Runner for the promote job
 
-  # The single required status check. A fork PR's own run names it "Fork PR
-  # gate" instead, so its failure doesn't count as "CI result". The run that
-  # /ok-to-test starts reports "CI result" on the same commit.
+  # The single required status check.
   ci-result:
-    name: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'Fork PR gate' || 'CI result' }}
+    name: CI result
     needs: [prepare, build, integration-tests, release-bundle, promote-dev, promote-test]
     if: always()
     runs-on: ubuntu-24.04
@@ -323,91 +298,10 @@ jobs:
     steps:
       - name: Check results
         env:
-          FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
-          if [ "$FORK_PR" = "true" ]; then
-            echo "::error::CI does not run on fork PRs. A maintainer needs to review the PR and comment /ok-to-test <SHA>."
-            exit 1
-          fi
           echo "Job results: $RESULTS"
           if [[ " $RESULTS " == *" failure "* || " $RESULTS " == *" cancelled "* ]]; then
             echo "::error::One or more CI jobs failed or were cancelled"
             exit 1
           fi
-
-  # Reports the result to the fork PR as the "CI result" status on its commit,
-  # and as a PR comment, which notifies the PR author. Then deletes the
-  # fork-pr/<N>-<short SHA> branch, so re-running this run from the Actions tab won't work.
-  # To test again, comment /ok-to-test <SHA> on the PR.
-  report-fork-pr:
-    name: Report to fork PR
-    needs: ci-result
-    if: always() && startsWith(github.ref_name, 'fork-pr/')
-    runs-on: ubuntu-24.04
-    permissions:
-      statuses: write
-      pull-requests: write
-      contents: write
-      actions: read
-    steps:
-      - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@351661ca32ac09a36dc5ee2d536e3128f2a3c8ed # v2.22.0
-        with:
-          egress-policy: audit
-
-      # The if above can only check the prefix. Don't comment on a PR or delete
-      # the branch unless it's fork-pr/<pr-number input>-<short SHA of this commit>.
-      - name: Check the fork-pr branch
-        id: check
-        env:
-          PR: ${{ inputs.pr-number }}
-        run: |
-          if [[ ! "$GITHUB_REF_NAME" =~ ^fork-pr/([0-9]+)-([0-9a-f]{7})$ ]] \
-            || [ "${BASH_REMATCH[1]}" != "$PR" ] || [ "${BASH_REMATCH[2]}" != "${GITHUB_SHA::7}" ]; then
-            echo "::error::$GITHUB_REF_NAME isn't fork-pr/<pr-number>-<short SHA> for pr-number '$PR' and commit ${GITHUB_SHA::7}."
-            exit 1
-          fi
-
-      - name: Set commit status and comment on the PR
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR: ${{ inputs.pr-number }}
-          RESULT: ${{ needs.ci-result.result }}
-        run: |
-          if [ "$RESULT" = "success" ]; then
-            state=success
-            description="All CI jobs passed"
-          else
-            state=failure
-            description="One or more CI jobs failed or were cancelled"
-          fi
-
-          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-          gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" \
-            -f state="$state" \
-            -f context="CI result" \
-            -f description="$description" \
-            -f target_url="$run_url" > /dev/null
-          echo "CI result: $RESULT -> $state"
-
-          gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" \
-            --body "CI result for ${GITHUB_SHA:0:7}: **${state}**. ${description}. [View the run](${run_url})"
-
-      - name: Delete the fork-pr branch
-        if: always() && steps.check.outcome == 'success'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          # Keep the branch while another CI run on it is queued or running.
-          # The last run deletes it.
-          pending=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yaml --branch "$GITHUB_REF_NAME" \
-            --json databaseId,status \
-            --jq "[.[] | select(.databaseId != ${GITHUB_RUN_ID} and .status != \"completed\")] | length")
-          if [ "$pending" -gt 0 ]; then
-            echo "$pending other CI run(s) on $GITHUB_REF_NAME still pending. Keeping the branch."
-            exit 0
-          fi
-
-          gh api --method DELETE "repos/${GITHUB_REPOSITORY}/git/refs/heads/${GITHUB_REF_NAME}"
-          echo "Deleted $GITHUB_REF_NAME"
