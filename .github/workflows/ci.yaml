@@ -216,9 +216,8 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    uses: aerospike/shared-workflows/.github/workflows/reusable_create-release-bundle.yaml@4cd44049d5263cb1608ace2a2947c181e9998235 # main
+    uses: aerospike/shared-workflows/.github/workflows/reusable_create-release-bundle.yaml@2d5c25e61a55016516634c1c75e465d79ec699b4 # main
     with:
-      gh-workflows-ref: 4cd44049d5263cb1608ace2a2947c181e9998235  # shared-workflow SHA (same  as in uses field above)
       jf-project: platforms                                       # JFrog project
       jf-bundle-name: aerospike-kubernetes-operator               # Release bundle name
       version: ${{ needs.prepare.outputs.version }}               # Bundle version, before the revision suffix
@@ -239,9 +238,8 @@ jobs:
       attestations: write
       contents: read
       id-token: write
-    uses: aerospike/shared-workflows/.github/workflows/reusable_promote-release-bundle.yaml@4cd44049d5263cb1608ace2a2947c181e9998235 # main
+    uses: aerospike/shared-workflows/.github/workflows/reusable_promote-release-bundle.yaml@2d5c25e61a55016516634c1c75e465d79ec699b4 # main
     with:
-      gh-workflows-ref: 4cd44049d5263cb1608ace2a2947c181e9998235   # Same SHA as in uses field
       jf-project: platforms                                        # JFrog project
       jf-bundle-name: aerospike-kubernetes-operator                # Release bundle name
       version: ${{ needs.release-bundle.outputs.bundle-version }}  # Bundle version to promote
@@ -279,9 +277,8 @@ jobs:
       attestations: write
       contents: read
       id-token: write
-    uses: aerospike/shared-workflows/.github/workflows/reusable_promote-release-bundle.yaml@4cd44049d5263cb1608ace2a2947c181e9998235 # main
+    uses: aerospike/shared-workflows/.github/workflows/reusable_promote-release-bundle.yaml@2d5c25e61a55016516634c1c75e465d79ec699b4 # main
     with:
-      gh-workflows-ref: 4cd44049d5263cb1608ace2a2947c181e9998235   # Same SHA as in uses
       jf-project: platforms                                        # JFrog project
       jf-bundle-name: aerospike-kubernetes-operator                # Release bundle name
       version: ${{ needs.release-bundle.outputs.bundle-version }}  # Bundle version to promote
