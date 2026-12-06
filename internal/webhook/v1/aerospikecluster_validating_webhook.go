@@ -231,6 +231,12 @@ func (acv *AerospikeClusterCustomValidator) ValidateUpdate(_ context.Context,
 
 	aslog.Info("Validate update")
 
+	// The finalizer is removed with an update that keeps the spec; re-validating it against
+	// rules added since it was admitted would leave the cluster stuck in deletion.
+	if !aerospikeCluster.DeletionTimestamp.IsZero() && reflect.DeepEqual(aerospikeCluster.Spec, oldObject.Spec) {
+		return nil, nil
+	}
+
 	warns, vErr := validate(aslog, aerospikeCluster)
 
 	warnings := make(admission.Warnings, 0, len(warns))
@@ -1139,7 +1145,7 @@ func validateConcurrentRackRevisions(oldObj, newObj *asdbv1.AerospikeCluster) er
 // The sizing inputs are spec-only: newObj.Spec.Size, the rack count and the batch describe
 // the cluster the user is asking for, which is the topology the reconciler will roll. The
 // gate additionally reads oldObj.Status.RackConfig so an in-flight migration keeps the
-// check armed. Size 1 and replication-factor <= 1 are rejected in AP and SC. The survivors
+// check armed. Size 1 is rejected in AP and SC. The replication-factor <= 1, survivors
 // floor and roster-majority checks are SC only (pkg/validation already allows AP size < RF).
 // The worst batch is the first rack: DistributeItems always gives it the most pods.
 func validateRackRevisionChange(oldObj, newObj *asdbv1.AerospikeCluster) error {
@@ -1184,20 +1190,17 @@ func validateRackRevisionChange(oldObj, newObj *asdbv1.AerospikeCluster) error {
 	// Rejecting on the first namespace that breaks a rule means survivors have to
 	// satisfy every namespace.
 	for nsName, conf := range getNsConfForNamespaces(&newObj.Spec.RackConfig) {
-		// AP and SC. validateBatchSize already rejects RF 1 when a batch is set; this
-		// covers the unset-batch case (one pod per pass).
+		// The remaining floors are SC only: AP has no roster and drains to survivors before each pod is removed.
+		if !conf.scEnabled {
+			continue
+		}
+
+		// The leaving pod is the only roster-master for its partitions, so scale-down rolls back.
 		if conf.replicationFactor <= 1 {
 			return fmt.Errorf(
 				"%s: namespace %q has replication-factor %d, so no replica remains while pods are replaced",
 				notAllowed, nsName, conf.replicationFactor,
 			)
-		}
-
-		// The remaining floors are strong-consistency only: pkg/validation already
-		// allows an AP cluster smaller than its replication-factor, and AP has no
-		// roster.
-		if !conf.scEnabled {
-			continue
 		}
 
 		if int(survivors) < conf.replicationFactor {
@@ -1982,7 +1985,7 @@ func readNamesFromLocalCertificate(clientCertSpec *asdbv1.AerospikeOperatorClien
 
 // validateNamespaceConfig validates namespace config based on storage config
 // It validates namespace storage-engine devices and files against storage config
-// It validates namespace index-type mounts against storage config
+// It validates namespace index-type and sindex-type mounts against storage config
 // It does not do any basic aerospikeConfig related validation like format, required fields etc. as it is already done
 // as part of ValidateAerospikeConfig
 func validateNamespaceConfig(
@@ -2083,23 +2086,25 @@ func validateNamespaceConfig(
 		}
 	}
 
-	// Validate index-type
+	// Validate index-type and sindex-type
 	for _, nsConfInterface := range nsConfInterfaceList {
 		nsConf := nsConfInterface.(map[string]interface{})
 
-		if validation.IsShMemIndexTypeNamespace(nsConf) {
-			continue
-		}
+		for _, indexKey := range validation.IndexTypeKeys {
+			if validation.IsShMemIndexType(nsConf, indexKey) {
+				continue
+			}
 
-		if nsIndexStorage, ok := nsConf["index-type"]; ok {
-			if mounts, ok := nsIndexStorage.(map[string]interface{})["mounts"]; ok {
-				for _, mount := range mounts.([]interface{}) {
-					// Namespace index-type mount should be present in filesystem config section
-					if !utils.ContainsString(fileStorageList, mount.(string)) {
-						return fmt.Errorf(
-							"namespace index-type mount %v not found in Storage config %v",
-							mount, storage,
-						)
+			if nsIndexStorage, ok := nsConf[indexKey]; ok {
+				if mounts, ok := nsIndexStorage.(map[string]interface{})[asdbv1.ConfKeyMounts]; ok {
+					for _, mount := range mounts.([]interface{}) {
+						// Namespace index/sindex mount should be present in filesystem config section
+						if !utils.ContainsString(fileStorageList, mount.(string)) {
+							return fmt.Errorf(
+								"namespace %s mount %v not found in Storage config %v",
+								indexKey, mount, storage,
+							)
+						}
 					}
 				}
 			}
