@@ -73,10 +73,7 @@ func (r *SingleClusterReconciler) createOrUpdateSTSHeadlessSvc(ctx context.Conte
 			},
 		}
 
-		if asdbv1.IsAdvertiseIPv6Enabled(r.aeroCluster) {
-			service.Spec.IPFamilyPolicy = ptr.To(corev1.IPFamilyPolicyPreferDualStack)
-		}
-
+		service.Spec.IPFamilyPolicy = ptr.To(r.ipFamilyPolicy())
 		service.Spec.Ports = r.getServicePorts()
 
 		// Set AerospikeCluster instance as the owner and controller
@@ -159,9 +156,7 @@ func (r *SingleClusterReconciler) reconcileSTSLoadBalancerSvc(ctx context.Contex
 				service.Spec.ExternalTrafficPolicy = loadBalancer.ExternalTrafficPolicy
 			}
 
-			if loadBalancer.IPFamilyPolicy != "" {
-				service.Spec.IPFamilyPolicy = new(loadBalancer.IPFamilyPolicy)
-			}
+			service.Spec.IPFamilyPolicy = ptr.To(cmp.Or(loadBalancer.IPFamilyPolicy, corev1.IPFamilyPolicySingleStack))
 
 			// Set AerospikeCluster instance as the owner and controller
 			if nErr := controllerutil.SetControllerReference(
@@ -341,10 +336,7 @@ func (r *SingleClusterReconciler) createOrUpdatePodService(ctx context.Context, 
 			},
 		}
 
-		if asdbv1.IsAdvertiseIPv6Enabled(r.aeroCluster) {
-			service.Spec.IPFamilyPolicy = ptr.To(corev1.IPFamilyPolicyPreferDualStack)
-		}
-
+		service.Spec.IPFamilyPolicy = ptr.To(r.ipFamilyPolicy())
 		service.Spec.Ports = r.getServicePorts()
 
 		// Set AerospikeCluster instance as the owner and controller.
@@ -626,7 +618,7 @@ func isIPFamilyPolicyUpdated(service *corev1.Service, want corev1.IPFamilyPolicy
 		return false
 	}
 
-	service.Spec.IPFamilyPolicy = new(want)
+	service.Spec.IPFamilyPolicy = ptr.To(want)
 
 	return true
 }

@@ -20,6 +20,7 @@ import (
 	as "github.com/aerospike/aerospike-client-go/v8"
 	asdbv1 "github.com/aerospike/aerospike-kubernetes-operator/v4/api/v1"
 	aerospikecluster "github.com/aerospike/aerospike-kubernetes-operator/v4/internal/controller/cluster"
+	"github.com/aerospike/aerospike-kubernetes-operator/v4/pkg/utils"
 	"github.com/aerospike/aerospike-kubernetes-operator/v4/test"
 	"github.com/aerospike/aerospike-management-lib/deployment"
 )
@@ -115,6 +116,7 @@ var _ = Describe(
 
 						Expect(DeployCluster(k8sClient, ctx, aeroCluster)).ToNot(HaveOccurred())
 
+						validatePodIPsEnv(ctx, clusterNamespacedName)
 						validateServiceIPFamilies(ctx, clusterNamespacedName, false)
 						validateAdvertisedAddresses(ctx, clusterNamespacedName, false)
 
@@ -199,6 +201,32 @@ func validateHeartbeatAndFabricAddresses(
 	}
 }
 
+// validatePodIPsEnv checks MY_POD_IPS, which akoinit reads the pod IPs from, matches each pod's status.podIPs.
+func validatePodIPsEnv(ctx goctx.Context, clusterNamespacedName types.NamespacedName) {
+	aeroCluster, err := getCluster(k8sClient, ctx, clusterNamespacedName)
+	Expect(err).ToNot(HaveOccurred())
+
+	podList, err := getClusterPodList(k8sClient, ctx, aeroCluster)
+	Expect(err).ToNot(HaveOccurred())
+
+	for podIndex := range podList.Items {
+		pod := &podList.Items[podIndex]
+		Expect(pod.Status.PodIPs).To(HaveLen(2), "pod %s should have IPs of both families", pod.Name)
+
+		podIPs := make([]string, 0, len(pod.Status.PodIPs))
+		for _, podIP := range pod.Status.PodIPs {
+			podIPs = append(podIPs, podIP.IP)
+		}
+
+		stdout, _, err := utils.Exec(
+			utils.GetNamespacedName(pod), asdbv1.AerospikeServerContainerName,
+			[]string{"printenv", "MY_POD_IPS"}, k8sClientSet, cfg,
+		)
+		Expect(err).ToNot(HaveOccurred(), "pod %s", pod.Name)
+		Expect(strings.TrimSpace(stdout)).To(Equal(strings.Join(podIPs, ",")), "pod %s MY_POD_IPS", pod.Name)
+	}
+}
+
 // TODO: remove once an aerospike-kubernetes-init release with IPv6 support is the operator default.
 func useCustomInitImage(aeroCluster *asdbv1.AerospikeCluster) {
 	if aeroCluster.Spec.PodSpec.AerospikeInitContainerSpec == nil {
@@ -207,7 +235,7 @@ func useCustomInitImage(aeroCluster *asdbv1.AerospikeCluster) {
 
 	initSpec := aeroCluster.Spec.PodSpec.AerospikeInitContainerSpec
 	initSpec.ImageRegistryNamespace = ptr.To("abhishekdwivedi3060")
-	initSpec.ImageNameAndTag = "aerospike-kubernetes-init:2.6.0-dev1"
+	initSpec.ImageNameAndTag = "aerospike-kubernetes-init:2.6.0-dev2"
 }
 
 func setAdvertiseIPv6(aeroCluster *asdbv1.AerospikeCluster, enabled bool) {
@@ -437,19 +465,24 @@ func expectedAdvertisedIPs(
 		primaryIPv6 := isIPv6Address(pod.Status.HostIP)
 		internal, external := nodeIPs[corev1.NodeInternalIP], nodeIPs[corev1.NodeExternalIP]
 
-		// Same fallbacks as the init container.
+		// Same fallbacks as the init container: internal IPs stand in for external ones only when the
+		// node has no external IP that can be advertised.
 		internal[primaryIPv6] = cmp.Or(internal[primaryIPv6], pod.Status.HostIP)
-		external[primaryIPv6] = cmp.Or(external[primaryIPv6], pod.Status.HostIP)
-		external[!primaryIPv6] = cmp.Or(external[!primaryIPv6], internal[!primaryIPv6])
+
+		if external[false] == "" && (!advertiseIPv6 || external[true] == "") {
+			external[primaryIPv6] = cmp.Or(external[primaryIPv6], pod.Status.HostIP)
+			external[!primaryIPv6] = cmp.Or(external[!primaryIPv6], internal[!primaryIPv6])
+		}
 
 		byFamily := internal
 		if networkType == asdbv1.AerospikeNetworkTypeHostExternal {
 			byFamily = external
 		}
 
-		ips = append(ips, byFamily[primaryIPv6])
-		if secondary := byFamily[!primaryIPv6]; secondary != "" {
-			ips = append(ips, secondary)
+		for _, ipv6 := range []bool{primaryIPv6, !primaryIPv6} {
+			if ip := byFamily[ipv6]; ip != "" {
+				ips = append(ips, ip)
+			}
 		}
 
 	default:

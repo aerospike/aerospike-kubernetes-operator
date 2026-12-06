@@ -1375,12 +1375,14 @@ type AerospikeNetworkPolicy struct {
 
 	// LoadBalancerAlternateAccessAddress is the IPv4 address, IPv6 address, or FQDN of the
 	// cluster-level network load balancer or PSC endpoint advertised for alternate access.
+	// An IPv6 address needs advertise-ipv6 set in aerospikeConfig.service.
 	// Required when alternateAccess is 'networkLoadBalancer'.
 	// +optional
 	LoadBalancerAlternateAccessAddress string `json:"loadBalancerAlternateAccessAddress,omitempty"`
 
 	// LoadBalancerTLSAlternateAccessAddress is the IPv4 address, IPv6 address, or FQDN of the
 	// cluster-level network load balancer or PSC endpoint advertised for TLS alternate access.
+	// An IPv6 address needs advertise-ipv6 set in aerospikeConfig.service.
 	// Required when tlsAlternateAccess is 'networkLoadBalancer'.
 	// +optional
 	LoadBalancerTLSAlternateAccessAddress string `json:"loadBalancerTLSAlternateAccessAddress,omitempty"`

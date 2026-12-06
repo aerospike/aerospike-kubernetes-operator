@@ -255,7 +255,7 @@ func TestCreatePodServiceIPFamilyPolicy(t *testing.T) {
 		name          string
 		advertiseIPv6 bool
 	}{
-		{name: "flag off: policy unset", want: nil},
+		{name: "flag off: SingleStack", want: ptr.To(corev1.IPFamilyPolicySingleStack)},
 		{name: "flag on: PreferDualStack", advertiseIPv6: true, want: ptr.To(corev1.IPFamilyPolicyPreferDualStack)},
 	}
 
@@ -293,7 +293,7 @@ func TestReconcileLBServiceIPFamilyPolicy(t *testing.T) {
 		{
 			name: "created unset, then switched through each policy",
 			steps: []step{
-				{want: nil},
+				{want: ptr.To(corev1.IPFamilyPolicySingleStack)},
 				{policy: corev1.IPFamilyPolicyPreferDualStack, want: ptr.To(corev1.IPFamilyPolicyPreferDualStack)},
 				{policy: corev1.IPFamilyPolicyRequireDualStack, want: ptr.To(corev1.IPFamilyPolicyRequireDualStack)},
 				{want: ptr.To(corev1.IPFamilyPolicySingleStack)},
@@ -306,7 +306,7 @@ func TestReconcileLBServiceIPFamilyPolicy(t *testing.T) {
 		{
 			name:          "unset with advertise-ipv6",
 			advertiseIPv6: true,
-			steps:         []step{{want: nil}},
+			steps:         []step{{want: ptr.To(corev1.IPFamilyPolicySingleStack)}},
 		},
 	}
 

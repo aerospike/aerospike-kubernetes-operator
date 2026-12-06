@@ -41,6 +41,7 @@ const (
 	confDirName                = "confdir"
 	initConfDirName            = "initconfigs"
 	podServiceAccountMountPath = "/var/run/secrets/kubernetes.io/serviceaccount"
+
 )
 
 type PortInfo struct {
@@ -110,18 +111,6 @@ func (r *SingleClusterReconciler) createSTS(
 		r.aeroCluster.Name, rackState.Rack.ID, rackState.Rack.Revision,
 	)
 
-	tlsName, _ := asdbv1.GetServiceTLSNameAndPort(r.aeroCluster.Spec.AerospikeConfig)
-	envVarList := make([]corev1.EnvVar, 0, 6)
-	envVarList = append(
-		envVarList,
-		newSTSEnvVar("MY_POD_NAME", "metadata.name"),
-		newSTSEnvVar("MY_POD_NAMESPACE", "metadata.namespace"),
-		newSTSEnvVar("MY_POD_IP", "status.podIP"),
-		newSTSEnvVar("MY_HOST_IP", "status.hostIP"),
-		newSTSEnvVarStatic("MY_POD_TLS_NAME", tlsName),
-		newSTSEnvVarStatic("MY_POD_CLUSTER_NAME", r.aeroCluster.Name),
-	)
-
 	st := &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      namespacedName.Name,
@@ -152,22 +141,7 @@ func (r *SingleClusterReconciler) createSTS(
 							Image:           asdbv1.GetAerospikeInitContainerImage(r.aeroCluster),
 							ImagePullPolicy: corev1.PullIfNotPresent,
 							VolumeMounts:    getDefaultAerospikeInitContainerVolumeMounts(),
-							Env: append(
-								envVarList, []corev1.EnvVar{
-									{
-										// Headless service has the same name as AerospikeCluster
-										Name:  "SERVICE",
-										Value: getSTSHeadLessSvcName(r.aeroCluster),
-									},
-									// TODO: Do we need this var?
-									{
-										Name: "CONFIG_MAP_NAME",
-										Value: utils.GetNamespacedNameForSTSOrConfigMap(
-											r.aeroCluster, utils.GetRackIdentifier(rackState.Rack.ID, rackState.Rack.Revision),
-										).Name,
-									},
-								}...,
-							),
+							Env:             r.initContainerEnv(namespacedName.Name),
 						},
 					},
 
@@ -177,7 +151,7 @@ func (r *SingleClusterReconciler) createSTS(
 							Image:           r.aeroCluster.Spec.Image,
 							ImagePullPolicy: corev1.PullIfNotPresent,
 							Ports:           ports,
-							Env:             envVarList,
+							Env:             r.podEnv(),
 							VolumeMounts:    getDefaultAerospikeContainerVolumeMounts(),
 							ReadinessProbe:  r.getReadinessProbe(),
 						},
@@ -1380,6 +1354,9 @@ func (r *SingleClusterReconciler) updateAerospikeContainer(st *appsv1.StatefulSe
 	st.Spec.Template.Spec.Containers[0].SecurityContext = r.aeroCluster.Spec.PodSpec.AerospikeContainerSpec.SecurityContext
 
 	st.Spec.Template.Spec.Containers[0].Args = previewFeaturesArgs(r.aeroCluster.Spec.PreviewFeatures)
+
+	// Set on update too, so a StatefulSet created by an older operator gets env vars added since.
+	st.Spec.Template.Spec.Containers[0].Env = r.podEnv()
 }
 
 // previewFeaturesArgs returns the server container's --preview args for spec.previewFeatures.
@@ -1410,6 +1387,8 @@ func (r *SingleClusterReconciler) updateAerospikeInitContainer(st *appsv1.Statef
 	if aerospikeInitContainer == nil {
 		return
 	}
+
+	aerospikeInitContainer.Env = r.initContainerEnv(st.Name)
 
 	var resources *corev1.ResourceRequirements
 	if r.aeroCluster.Spec.PodSpec.AerospikeInitContainerSpec != nil {
@@ -1828,6 +1807,34 @@ func getSTSPodOrdinal(podName string) (*int32, error) {
 
 func getSTSPodName(statefulSetName string, index int32) string {
 	return fmt.Sprintf("%s-%d", statefulSetName, index)
+}
+
+// podEnv returns the env vars the operator sets on both the aerospike-init and aerospike-server containers.
+func (r *SingleClusterReconciler) podEnv() []corev1.EnvVar {
+	tlsName, _ := asdbv1.GetServiceTLSNameAndPort(r.aeroCluster.Spec.AerospikeConfig)
+
+	return []corev1.EnvVar{
+		newSTSEnvVar("MY_POD_NAME", "metadata.name"),
+		newSTSEnvVar("MY_POD_NAMESPACE", "metadata.namespace"),
+		newSTSEnvVar("MY_POD_IP", "status.podIP"),
+		// Every pod IP, comma separated, primary family first. Kubelet sets it when the container
+		// starts, so akoinit has both families even before the pod status is published.
+		newSTSEnvVar("MY_POD_IPS", "status.podIPs"),
+		newSTSEnvVar("MY_HOST_IP", "status.hostIP"),
+		newSTSEnvVarStatic("MY_POD_TLS_NAME", tlsName),
+		newSTSEnvVarStatic("MY_POD_CLUSTER_NAME", r.aeroCluster.Name),
+	}
+}
+
+// initContainerEnv returns the env vars the operator sets on the aerospike-init container.
+func (r *SingleClusterReconciler) initContainerEnv(stsName string) []corev1.EnvVar {
+	return append(
+		r.podEnv(),
+		// Headless service has the same name as AerospikeCluster
+		newSTSEnvVarStatic("SERVICE", getSTSHeadLessSvcName(r.aeroCluster)),
+		// TODO: Do we need this var?
+		newSTSEnvVarStatic("CONFIG_MAP_NAME", stsName),
+	)
 }
 
 func newSTSEnvVar(name, fieldPath string) corev1.EnvVar {

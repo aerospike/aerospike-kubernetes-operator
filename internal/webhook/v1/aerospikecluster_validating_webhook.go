@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -2664,6 +2665,7 @@ func validateNetworkPolicy(cluster *asdbv1.AerospikeCluster) error {
 
 func validateNLBNetworkPolicy(cluster *asdbv1.AerospikeCluster) error {
 	networkPolicy := &cluster.Spec.AerospikeNetworkPolicy
+	advertiseIPv6 := asdbv1.IsAdvertiseIPv6Enabled(cluster)
 
 	// networkLoadBalancer distinguishes pods by their per-pod NodePort. With host networking the
 	// server also listens directly on the node's service port, so reject the combination.
@@ -2677,7 +2679,7 @@ func validateNLBNetworkPolicy(cluster *asdbv1.AerospikeCluster) error {
 		}
 
 		if err := validateLoadBalancerAddress(
-			networkPolicy.LoadBalancerAlternateAccessAddress, "loadBalancerAlternateAccessAddress",
+			networkPolicy.LoadBalancerAlternateAccessAddress, "loadBalancerAlternateAccessAddress", advertiseIPv6,
 		); err != nil {
 			return err
 		}
@@ -2690,7 +2692,7 @@ func validateNLBNetworkPolicy(cluster *asdbv1.AerospikeCluster) error {
 		}
 
 		if err := validateLoadBalancerAddress(
-			networkPolicy.LoadBalancerTLSAlternateAccessAddress, "loadBalancerTLSAlternateAccessAddress",
+			networkPolicy.LoadBalancerTLSAlternateAccessAddress, "loadBalancerTLSAlternateAccessAddress", advertiseIPv6,
 		); err != nil {
 			return err
 		}
@@ -2706,11 +2708,21 @@ func validateNLBNetworkPolicy(cluster *asdbv1.AerospikeCluster) error {
 	return nil
 }
 
-// validateLoadBalancerAddress accepts an IPv4 address, an IPv6 address, or an FQDN.
-func validateLoadBalancerAddress(address, fieldName string) error {
+// validateLoadBalancerAddress accepts an IPv4 address, an FQDN, or, with advertise-ipv6, an IPv6 address.
+func validateLoadBalancerAddress(address, fieldName string, advertiseIPv6 bool) error {
 	fldPath := field.NewPath("spec", "aerospikeNetworkPolicy", fieldName)
-	if len(k8svalidation.IsValidIP(fldPath, address)) == 0 ||
-		len(k8svalidation.IsFullyQualifiedDomainName(fldPath, address)) == 0 {
+
+	if len(k8svalidation.IsValidIP(fldPath, address)) == 0 {
+		// Without advertise-ipv6 the server drops IPv6 addresses, leaving nothing to advertise.
+		if !advertiseIPv6 && net.ParseIP(address).To4() == nil {
+			return fmt.Errorf("%s %q is an IPv6 address: set advertise-ipv6 true in aerospikeConfig.service",
+				fieldName, address)
+		}
+
+		return nil
+	}
+
+	if len(k8svalidation.IsFullyQualifiedDomainName(fldPath, address)) == 0 {
 		return nil
 	}
 
