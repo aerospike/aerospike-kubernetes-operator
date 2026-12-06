@@ -41,7 +41,6 @@ const (
 	confDirName                = "confdir"
 	initConfDirName            = "initconfigs"
 	podServiceAccountMountPath = "/var/run/secrets/kubernetes.io/serviceaccount"
-
 )
 
 type PortInfo struct {
