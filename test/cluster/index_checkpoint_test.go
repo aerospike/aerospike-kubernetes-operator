@@ -169,8 +169,7 @@ var _ = Describe(
 			// aeroCluster.Spec.Image =  testutil.GetEnterpriseImage(testutil.IndexCheckpointGAServerVersion)
 			// TODO: Remove this when 8.2.1.0 is GA
 			aeroCluster.Spec.Image =
-				"aerospike.jfrog.io/database-docker-test-local/aerospike-server-enterprise:8.2.1.0-64_20261123T174538Z"
-			aeroCluster.Spec.PodSpec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "regcred"}}
+				"artifact.aerospike.io/database-docker-test-local/aerospike-server-enterprise:8.2.1.0-64_20261123T174538Z"
 			aeroCluster.Spec.PreviewFeatures = indexCheckpointPreviewFeatures(aeroCluster.Spec.Image)
 
 			applyAndExpectCheckpoint(ctx, aeroCluster, []string{ckptNsName, testNsName})

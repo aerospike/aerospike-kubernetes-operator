@@ -1764,11 +1764,7 @@ func validatePreviewFeatures(cluster *asdbv1.AerospikeCluster, version string) e
 		return err
 	}
 
-	if checkpointGA {
-		return nil
-	}
-
-	if !enabledSet.Has(asdbv1.PreviewFeatureIndexCheckpoint) {
+	if !checkpointGA && !enabledSet.Has(asdbv1.PreviewFeatureIndexCheckpoint) {
 		for idx := range cluster.Spec.RackConfig.Racks {
 			rack := &cluster.Spec.RackConfig.Racks[idx]
 

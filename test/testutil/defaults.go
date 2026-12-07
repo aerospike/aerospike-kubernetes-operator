@@ -40,12 +40,11 @@ const (
 )
 
 var (
-	LatestEnterpriseImage       = fmt.Sprintf("%s:%s", BaseEnterpriseImage, LatestServerVersion)
-	Pre810EnterpriseImage       = fmt.Sprintf("%s:%s", BaseEnterpriseImage, Pre810ServerVersion)
-	Pre810FederalImage          = fmt.Sprintf("%s:%s", BaseFederalImage, Pre810ServerVersion)
-	LatestFederalImage          = fmt.Sprintf("%s:%s", BaseFederalImage, LatestServerVersion)
-	InvalidImage                = fmt.Sprintf("%s:%s", BaseEnterpriseImage, InvalidImageVersion)
-	IndexCheckpointUpgradeImage = fmt.Sprintf("%s:%s", BaseEnterpriseImage, "8.2.0.0_20260922T013045Z")
+	LatestEnterpriseImage = fmt.Sprintf("%s:%s", BaseEnterpriseImage, LatestServerVersion)
+	Pre810EnterpriseImage = fmt.Sprintf("%s:%s", BaseEnterpriseImage, Pre810ServerVersion)
+	Pre810FederalImage    = fmt.Sprintf("%s:%s", BaseFederalImage, Pre810ServerVersion)
+	LatestFederalImage    = fmt.Sprintf("%s:%s", BaseFederalImage, LatestServerVersion)
+	InvalidImage          = fmt.Sprintf("%s:%s", BaseEnterpriseImage, InvalidImageVersion)
 )
 
 // GetEnterpriseImage returns the full image string for the default (or given)
