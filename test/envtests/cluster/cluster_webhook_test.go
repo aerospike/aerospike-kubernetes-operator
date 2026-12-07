@@ -721,7 +721,7 @@ var _ = Describe("AerospikeCluster validation", func() {
 			Context("positive", func() {
 				It("accepts backup-restore", func() {
 					aeroCluster := testCluster.CreateAerospikeClusterPost640(
-						clusterNamespacedName, 1, testutil.LatestEnterpriseImage,
+						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.BackupRestoreServerVersion),
 					)
 					aeroCluster.Spec.PreviewFeatures = []string{asdbv1.PreviewFeatureBackupRestore}
 
@@ -732,7 +732,7 @@ var _ = Describe("AerospikeCluster validation", func() {
 			Context("negative", func() {
 				It("rejects backup-restore with a server version that does not have it", func() {
 					aeroCluster := testCluster.CreateAerospikeClusterPost640(
-						clusterNamespacedName, 1, testutil.Pre810EnterpriseImage,
+						clusterNamespacedName, 1, testutil.LatestEnterpriseImage,
 					)
 					aeroCluster.Spec.PreviewFeatures = []string{asdbv1.PreviewFeatureBackupRestore}
 
