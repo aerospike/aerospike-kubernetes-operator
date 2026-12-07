@@ -19,7 +19,7 @@ NEXT_VERSION ?= 4.8.0
 
 # INIT_TAG is the aerospike-kubernetes-init CI build that goes into the jfrog release bundle,
 # <version>-<pr-N|master>-<short commit sha>, e.g. 2.5.5-pr-166-50c3a4c.
-INIT_TAG ?= 2.6.0-master-0b8488a
+INIT_TAG ?= 2.6.0-master-e8e9f84
 
 # Platforms supported
 PLATFORMS ?= linux/amd64,linux/arm64

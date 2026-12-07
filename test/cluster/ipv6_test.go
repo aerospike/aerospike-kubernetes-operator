@@ -72,7 +72,6 @@ var _ = Describe(
 						aeroCluster := getAerospikeClusterSpecWithNetworkPolicy(
 							clusterNamespacedName, &networkPolicy, multiPodPerHost, enableTLS,
 						)
-						useCustomInitImage(aeroCluster)
 						setAdvertiseIPv6(aeroCluster, true)
 
 						if !multiPodPerHost {
@@ -109,7 +108,6 @@ var _ = Describe(
 				It(
 					"Should warm-restart asd and update the Services", func() {
 						aeroCluster := CreateAerospikeClusterPost640(clusterNamespacedName, 2, latestImage)
-						useCustomInitImage(aeroCluster)
 						// Dynamic config update doesn't change the client advertised addresses. The server
 						// builds its client-facing address lists only at startup.
 						aeroCluster.Spec.EnableDynamicConfigUpdate = ptr.To(true)
@@ -146,7 +144,6 @@ var _ = Describe(
 				It(
 					"Should update heartbeat and fabric addresses when advertise-ipv6 is toggled", func() {
 						aeroCluster := CreateAerospikeClusterPost640(clusterNamespacedName, 2, latestImage)
-						useCustomInitImage(aeroCluster)
 						aeroCluster.Spec.PodSpec.MultiPodPerHost = ptr.To(false)
 						aeroCluster.Spec.PodSpec.HostNetwork = true
 						randomizeServicePorts(aeroCluster, true, GinkgoParallelProcess())
@@ -225,17 +222,6 @@ func validatePodIPsEnv(ctx goctx.Context, clusterNamespacedName types.Namespaced
 		Expect(err).ToNot(HaveOccurred(), "pod %s", pod.Name)
 		Expect(strings.TrimSpace(stdout)).To(Equal(strings.Join(podIPs, ",")), "pod %s MY_POD_IPS", pod.Name)
 	}
-}
-
-// TODO: remove once an aerospike-kubernetes-init release with IPv6 support is the operator default.
-func useCustomInitImage(aeroCluster *asdbv1.AerospikeCluster) {
-	if aeroCluster.Spec.PodSpec.AerospikeInitContainerSpec == nil {
-		aeroCluster.Spec.PodSpec.AerospikeInitContainerSpec = &asdbv1.AerospikeInitContainerSpec{}
-	}
-
-	initSpec := aeroCluster.Spec.PodSpec.AerospikeInitContainerSpec
-	initSpec.ImageRegistryNamespace = ptr.To("abhishekdwivedi3060")
-	initSpec.ImageNameAndTag = "aerospike-kubernetes-init:2.6.0-dev2"
 }
 
 func setAdvertiseIPv6(aeroCluster *asdbv1.AerospikeCluster, enabled bool) {
