@@ -3,6 +3,7 @@ package cluster
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -441,4 +442,58 @@ func TestIsVolumeAttachmentRemoved(t *testing.T) {
 
 		require.False(t, removed, "injected init container mounts must never trigger a rolling restart")
 	})
+}
+
+// TestIsVolumeAttachmentAddedOrUpdatedWorkDirRestore covers when the restore sub-path mount makes a pod restart.
+func TestIsVolumeAttachmentAddedOrUpdatedWorkDirRestore(t *testing.T) {
+	const (
+		workDir    = "/opt/aerospike"
+		volumeName = "workdir"
+	)
+
+	r := newTestReconciler(t, newTestAerospikeCluster(namespace, clusterName), &interceptor.Funcs{})
+
+	podMounts := func(subDirs ...string) []corev1.Container {
+		mounts := make([]corev1.VolumeMount, 0, len(subDirs))
+		for _, dir := range subDirs {
+			mounts = append(mounts, corev1.VolumeMount{
+				Name: volumeName, MountPath: filepath.Join(workDir, dir), SubPath: dir,
+			})
+		}
+
+		return []corev1.Container{{Name: asdbv1.AerospikeServerContainerName, VolumeMounts: mounts}}
+	}
+
+	backupRestore := []string{asdbv1.PreviewFeatureBackupRestore}
+	smdUsr := podMounts(asdbv1.WorkDirSubPathSmd, asdbv1.WorkDirSubPathUsr)
+	smdUsrRestore := podMounts(asdbv1.WorkDirSubPathSmd, asdbv1.WorkDirSubPathUsr, asdbv1.WorkDirSubPathRestore)
+
+	tests := []struct {
+		name            string
+		previewFeatures []string
+		podContainers   []corev1.Container
+		want            bool
+	}{
+		// An operator upgrade must not restart a cluster that does not use the preview.
+		{name: "no flag, no restore mount", podContainers: smdUsr, want: false},
+		{name: "flag added, restore mount missing", previewFeatures: backupRestore, podContainers: smdUsr, want: true},
+		{name: "flag set, restore mount present", previewFeatures: backupRestore, podContainers: smdUsrRestore},
+		// The extra mount alone is not a change; removing the flag restarts the pod through the --preview args.
+		{name: "flag removed, restore mount present", podContainers: smdUsrRestore, want: false},
+		{
+			name: "legacy pod mounting the whole work directory", previewFeatures: backupRestore,
+			podContainers: []corev1.Container{{
+				Name:         asdbv1.AerospikeServerContainerName,
+				VolumeMounts: []corev1.VolumeMount{{Name: volumeName, MountPath: workDir}},
+			}},
+			want: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, r.isVolumeAttachmentAddedOrUpdated(volumeName,
+				getWorkDirSubPathVolumeMounts(workDir, tc.previewFeatures), tc.podContainers, workDir))
+		})
+	}
 }
