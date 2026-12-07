@@ -182,7 +182,7 @@ jobs:
       # annotations on the run. annotate_only skips the check run, so the job
       # needs no checks: write permission.
       - name: Report test results
-        if: always()
+        if: ${{ !cancelled() }}
         uses: mikepenz/action-junit-report@6ef3fdcfcd5f0b5d14df3e659ef19b8c6820f93d # v6.6.1
         with:
           report_paths: test/test-results/*.xml
@@ -194,12 +194,14 @@ jobs:
       # The first AWS credentials expire after an hour, and a suite can run
       # longer. Get fresh ones so the cleanup can empty the S3 bucket.
       - name: Refresh AWS credentials
-        if: always()
+        if: ${{ !cancelled() }}
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
           role-to-assume: ${{ secrets.AWS_S3_ROLE_ARN }}
           aws-region: us-east-1
 
+      # Skipped on cancel, so a stuck cleanup can't block cancelling the run.
+      # test.sh cleans up before every run, so the next run removes leftovers.
       - name: Clean up test cluster
-        if: always()
+        if: ${{ !cancelled() }}
         run: ./test/cleanup-test-namespace.sh || true
