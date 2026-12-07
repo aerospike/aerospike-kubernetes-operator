@@ -1006,6 +1006,7 @@ var _ = Describe("AerospikeCluster access control validation (envtests)", func()
 				It("allows backup-admin and restore-admin when backup-restore preview is enabled", func() {
 					aeroCluster := testCluster.CreateDummyAerospikeCluster(clusterNamespacedName, 2)
 					aeroCluster.Spec.PreviewFeatures = []string{asdbv1.PreviewFeatureBackupRestore}
+					aeroCluster.Spec.Image = testutil.GetEnterpriseImage(testutil.BackupRestoreServerVersion)
 					aeroCluster.Spec.AerospikeAccessControl = backupRestoreUserAccessControl()
 
 					Expect(envtests.K8sClient.Create(ctx, aeroCluster)).To(Succeed())
@@ -1033,6 +1034,7 @@ var _ = Describe("AerospikeCluster access control validation (envtests)", func()
 				It("fails on a custom role named restore-admin when backup-restore preview is enabled", func() {
 					aeroCluster := testCluster.CreateDummyAerospikeCluster(clusterNamespacedName, 2)
 					aeroCluster.Spec.PreviewFeatures = []string{asdbv1.PreviewFeatureBackupRestore}
+					aeroCluster.Spec.Image = testutil.GetEnterpriseImage(testutil.BackupRestoreServerVersion)
 					aeroCluster.Spec.AerospikeAccessControl.Roles = []asdbv1.AerospikeRoleSpec{
 						{Name: "restore-admin", Privileges: []string{"read.test"}},
 					}
@@ -1044,6 +1046,7 @@ var _ = Describe("AerospikeCluster access control validation (envtests)", func()
 				It("fails on backup-admin privilege in a custom role", func() {
 					aeroCluster := testCluster.CreateDummyAerospikeCluster(clusterNamespacedName, 2)
 					aeroCluster.Spec.PreviewFeatures = []string{asdbv1.PreviewFeatureBackupRestore}
+					aeroCluster.Spec.Image = testutil.GetEnterpriseImage(testutil.BackupRestoreServerVersion)
 					aeroCluster.Spec.AerospikeAccessControl.Roles = []asdbv1.AerospikeRoleSpec{
 						{Name: "abs-backup", Privileges: []string{"backup-admin"}},
 					}

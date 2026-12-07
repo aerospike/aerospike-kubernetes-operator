@@ -18,6 +18,8 @@ const (
 	// LatestFederalServerVersion is the last federal server release. Federal images are no longer
 	// published after it, so the federal tests stay on this version as LatestServerVersion moves on.
 	LatestFederalServerVersion = "8.2.0.0"
+	// BackupRestoreServerVersion is the first Aerospike server version with the backup-restore preview feature.
+	BackupRestoreServerVersion = "8.2.1.0"
 	// CgroupMemTrackingServerVersion is the minimum Aerospike server version that requires
 	// aerospikeConfig.service.cgroup-mem-tracking to be set to true.
 	CgroupMemTrackingServerVersion = "8.1.2.0"
