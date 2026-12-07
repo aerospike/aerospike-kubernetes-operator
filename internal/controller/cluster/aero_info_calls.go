@@ -973,15 +973,13 @@ func (r *SingleClusterReconciler) pollAndDeleteParkedPods(
 			r.Log.Info("Index checkpoint completed", "pod", utils.GetNamespacedName(pod),
 				"namespaces", savedNSs, "status", resp)
 
-			isUpgrade := r.isParkedPodUpgrade(ctx, rackForPod[pod.Name], pod)
-
 			// isFailureRecovery is false by construction: the checkpoint save is only
 			// triggered on the planned path, so a parked pod is never a failure-recovery pod.
 			if err := r.deletePodWithLocalPVCs(ctx, rackForPod[pod.Name], pod, false); err != nil {
 				return deleted, common.ReconcileError(err)
 			}
 
-			r.incPodRestartMetric(podRestart, podRestartTrigger(false, isUpgrade))
+			r.incPodRestartMetric(podRestart, triggerPlanned)
 
 			deleted = append(deleted, pod)
 

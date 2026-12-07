@@ -22,24 +22,16 @@ func TestPodRestartTrigger(t *testing.T) {
 		name              string
 		want              string
 		isFailureRecovery bool
-		isUpgrade         bool
 	}{
-		{name: "planned restart", want: triggerPlanned},
-		{name: "upgrade", isUpgrade: true, want: triggerUpgrade},
+		{name: "planned restart or upgrade", want: triggerPlanned},
 		{name: "failed pod restart", isFailureRecovery: true, want: triggerFailureRecovery},
-		{
-			name:              "failed pod replaced during upgrade stays failure recovery",
-			isFailureRecovery: true,
-			isUpgrade:         true,
-			want:              triggerFailureRecovery,
-		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			if got := podRestartTrigger(tc.isFailureRecovery, tc.isUpgrade); got != tc.want {
+			if got := podRestartTrigger(tc.isFailureRecovery); got != tc.want {
 				t.Errorf("want trigger %s, got %s", tc.want, got)
 			}
 		})
@@ -70,14 +62,6 @@ func TestIncPodRestartMetric(t *testing.T) {
 			cluster:     "restart-planned-cold",
 			restartType: podRestart,
 			trigger:     triggerPlanned,
-			wantType:    restartTypeCold,
-			wantSeries:  1,
-		},
-		{
-			name:        "upgrade cold restart",
-			cluster:     "restart-upgrade-cold",
-			restartType: podRestart,
-			trigger:     triggerUpgrade,
 			wantType:    restartTypeCold,
 			wantSeries:  1,
 		},
@@ -212,10 +196,6 @@ func TestAddClusterPhaseMetricInitializesCounters(t *testing.T) {
 	for _, series := range gatherClusterSeries(t, podRestartsTotal, cluster) {
 		if series.value != 0 {
 			t.Errorf("want 0 for %v, got %v", series.labels, series.value)
-		}
-
-		if series.labels[restartTypeLabelKey] == restartTypeWarm && series.labels[triggerLabelKey] == triggerUpgrade {
-			t.Errorf("unexpected warm upgrade series")
 		}
 	}
 

@@ -524,7 +524,7 @@ func (r *SingleClusterReconciler) restartPods(
 	restartedPods := make([]*corev1.Pod, 0, len(podsToRestart))
 	restartedPodNames := make([]string, 0, len(podsToRestart))
 	restartedASDPodNames := make([]string, 0, len(podsToRestart))
-	trigger := podRestartTrigger(isFailureRecovery, false)
+	trigger := podRestartTrigger(isFailureRecovery)
 
 	for idx := range podsToRestart {
 		pod := podsToRestart[idx]
@@ -846,7 +846,7 @@ func (r *SingleClusterReconciler) deletePodAndEnsureImageUpdated(
 			return common.ReconcileError(err)
 		}
 
-		r.incPodRestartMetric(podRestart, podRestartTrigger(isFailureRecovery, true))
+		r.incPodRestartMetric(podRestart, podRestartTrigger(isFailureRecovery))
 
 		r.Recorder.Eventf(
 			r.aeroCluster, corev1.EventTypeNormal, "PodWaitUpdate",

@@ -21,7 +21,6 @@ const (
 	restartTypeWarm        = "warm"
 	restartTypeCold        = "cold"
 	triggerPlanned         = "planned"
-	triggerUpgrade         = "upgrade"
 	triggerFailureRecovery = "failure_recovery"
 )
 
@@ -46,7 +45,7 @@ var podRestartsTotal = prometheus.NewCounterVec(
 	prometheus.CounterOpts{
 		Name: "aerospike_ako_pod_restarts_total",
 		Help: "Number of Aerospike pod restarts performed by the operator, " +
-			"by restart type (warm, cold) and trigger (planned, upgrade, failure_recovery)",
+			"by restart type (warm, cold) and trigger (planned, failure_recovery)",
 	},
 	[]string{clusterLabelKey, namespaceLabelKey, restartTypeLabelKey, triggerLabelKey},
 )
@@ -72,13 +71,11 @@ var phases = []asdbv1.AerospikeClusterPhase{
 	asdbv1.AerospikeClusterCompleted,
 }
 
-// podRestartLabelValues lists the type and trigger pairs the operator can count. An upgrade always
-// deletes the pod, so there is no warm upgrade.
+// podRestartLabelValues lists the type and trigger pairs the operator can count.
 var podRestartLabelValues = [][2]string{
 	{restartTypeWarm, triggerPlanned},
 	{restartTypeWarm, triggerFailureRecovery},
 	{restartTypeCold, triggerPlanned},
-	{restartTypeCold, triggerUpgrade},
 	{restartTypeCold, triggerFailureRecovery},
 }
 
@@ -119,17 +116,14 @@ func (r *SingleClusterReconciler) initClusterCounterMetrics() {
 	}
 }
 
-// podRestartTrigger returns the trigger label value of a pod restart. A failed pod is always
-// failure_recovery, also when it is replaced as part of an image upgrade.
-func podRestartTrigger(isFailureRecovery, isUpgrade bool) string {
-	switch {
-	case isFailureRecovery:
+// podRestartTrigger returns the trigger label value of a pod restart. Upgrades are planned; a failed pod
+// replaced during an upgrade is failure_recovery.
+func podRestartTrigger(isFailureRecovery bool) string {
+	if isFailureRecovery {
 		return triggerFailureRecovery
-	case isUpgrade:
-		return triggerUpgrade
-	default:
-		return triggerPlanned
 	}
+
+	return triggerPlanned
 }
 
 // incPodRestartMetric counts one pod restart. Restart types that do not restart the pod
