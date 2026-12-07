@@ -167,7 +167,7 @@ type PreviewFeatureInfo struct {
 // the feature used to gate needs no opt-in.
 var PreviewFeatureVersions = map[string]PreviewFeatureInfo{
 	PreviewFeatureIndexCheckpoint: {MinVersion: "8.2.0.0", GAVersion: "8.2.1.0"},
-	PreviewFeatureBackupRestore:   {MinVersion: "8.1.0.0", GAVersion: ""},
+	PreviewFeatureBackupRestore:   {MinVersion: "8.2.1.0", GAVersion: ""},
 }
 
 // GetConfiguredWorkDirectory returns the Aerospike work directory configured in aerospikeConfig.
