@@ -3,7 +3,7 @@ module github.com/aerospike/aerospike-kubernetes-operator/v4
 go 1.26.11
 
 require (
-	github.com/aerospike/aerospike-backup-service/v3 v3.7.2-0.20261124140449-3c3b415f4e0c
+	github.com/aerospike/aerospike-backup-service/v3 v3.7.2-0.20261203122657-a7845c5b6db2
 	github.com/aerospike/aerospike-client-go/v8 v8.9.0
 	github.com/aerospike/aerospike-management-lib v1.12.2-0.20261127122900-1b08cdb1f8f9
 	github.com/asaskevich/govalidator v0.0.0-20210307081110-f21760c49a8d
@@ -29,7 +29,7 @@ require (
 	cel.dev/expr v0.25.3 // indirect
 	github.com/KyleBanks/depth v1.2.1 // indirect
 	github.com/Masterminds/semver/v3 v3.5.0 // indirect
-	github.com/aerospike/backup-go v0.13.1-0.20261122103935-273dae66156a // indirect
+	github.com/aerospike/backup-go v0.13.1-0.20261130114535-29b263dc360b // indirect
 	github.com/aerospike/tools-common-go v0.5.0 // indirect
 	github.com/antlr4-go/antlr/v4 v4.13.1 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
