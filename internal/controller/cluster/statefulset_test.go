@@ -332,6 +332,39 @@ func TestGetFinalVolumeAttachmentsForVolume(t *testing.T) {
 
 		t.Fatal("aerospike-init auto-mount attachment not found")
 	})
+
+	t.Run("work-directory volume mounts the restore sub-path only with the backup-restore preview", func(t *testing.T) {
+		vol := &asdbv1.VolumeSpec{
+			Name:      "workdir",
+			Source:    asdbv1.VolumeSource{PersistentVolume: &asdbv1.PersistentVolumeSpec{}},
+			Aerospike: &asdbv1.AerospikeServerVolumeAttachment{Path: workDir},
+		}
+
+		for _, tc := range []struct {
+			previewFeatures []string
+			wantSubPaths    []string
+		}{
+			{
+				previewFeatures: []string{asdbv1.PreviewFeatureIndexCheckpoint},
+				wantSubPaths:    []string{asdbv1.WorkDirSubPathSmd, asdbv1.WorkDirSubPathUsr},
+			},
+			{
+				previewFeatures: []string{asdbv1.PreviewFeatureIndexCheckpoint, asdbv1.PreviewFeatureBackupRestore},
+				wantSubPaths: []string{
+					asdbv1.WorkDirSubPathSmd, asdbv1.WorkDirSubPathUsr, asdbv1.WorkDirSubPathRestore,
+				},
+			},
+		} {
+			_, containerAttachments := getFinalVolumeAttachmentsForVolume(vol, workDir, tc.previewFeatures)
+
+			subPaths := make([]string, 0, len(containerAttachments))
+			for _, a := range containerAttachments {
+				subPaths = append(subPaths, a.SubPath)
+			}
+
+			assert.Equal(t, tc.wantSubPaths, subPaths, "previewFeatures %v", tc.previewFeatures)
+		}
+	})
 }
 
 func TestPreviewFeaturesArgs(t *testing.T) {
