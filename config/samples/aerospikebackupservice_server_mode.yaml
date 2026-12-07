@@ -4,7 +4,8 @@
 # Requirements:
 # - The AerospikeCluster is started with the preview feature, spec.previewFeatures: ["backup-restore"].
 # - Every Aerospike pod has its own access to the S3 bucket. The backup service passes no credentials to the server.
-# - The backup service has read access to the bucket, to list the backups.
+# - The backup service can list, read and delete objects in the bucket: it lists and reads the backups, and deletes
+#   them when a retention policy is set.
 # - Routines and restores use S3 storage only.
 apiVersion: asdb.aerospike.com/v1beta1
 kind: AerospikeBackupService
@@ -21,8 +22,8 @@ spec:
         # Applies to the whole backup service. Changing it restarts the backup service pod.
         backup-mode: server
     backup-policies:
-      # Options that only the scan mode has, such as compact, compression, encryption, bandwidth, file-limit,
-      # retention and retry-policy, are rejected in server mode.
+      # Options that only the scan mode has, such as compact, compression, encryption, bandwidth, file-limit
+      # and retry-policy, are rejected in server mode.
       test-policy:
         parallel: 3
     storage:
