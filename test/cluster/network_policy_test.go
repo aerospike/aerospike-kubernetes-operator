@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1370,6 +1371,13 @@ func validatePodEndpoint(
 			)
 		}
 	case asdbv1.AerospikeNetworkTypeCustomInterface:
+		// With IPv6 in the pod, the server also binds "::" next to an IPv4 wildcard address.
+		if slices.Contains(customNetIP, net.IPv4zero.String()) {
+			hostIPList = slices.DeleteFunc(hostIPList, func(host string) bool {
+				return host == net.IPv6unspecified.String()
+			})
+		}
+
 		if !reflect.DeepEqual(customNetIP, hostIPList) {
 			return fmt.Errorf(
 				"expected custom network IP %v got %v", customNetIP, hostIPList,
