@@ -97,5 +97,6 @@ elif [ "$TEST_TYPE" = "backup-test" ]; then
    # -k runs every suite even if an earlier one fails, and still exits non-zero.
    make -k backup-service-test backup-test restore-test ARGS="$ARGS"
 elif [ "$TEST_TYPE" = "all-test" ]; then
-   make -k all-test FOCUS="$FOCUS" ARGS="$ARGS"
+   # FOCUS goes in the environment for the same reason as cluster-test above.
+   FOCUS="$FOCUS" make -k all-test ARGS="$ARGS"
 fi
