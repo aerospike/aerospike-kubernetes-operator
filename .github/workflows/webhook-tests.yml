@@ -16,6 +16,7 @@ on:
       - "internal/webhook/**"
       - "api/v1/**"
       - "test/envtests/**"
+      - "go.mod"
       - ".github/workflows/webhook-tests.yml"
 
 jobs:
