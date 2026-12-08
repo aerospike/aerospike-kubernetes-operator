@@ -56,12 +56,13 @@ permissions: {}
 
 # Commits run in parallel, even on the same PR, because each commit's images,
 # charts, build-info and release bundle are named after its version, which
-# includes the SHA, or after the run. Only repeat runs of the same commit wait,
-# oldest first. None are cancelled. Other runs get their own group, so they
-# never wait. The integration tests still run one at a time across all runs,
-# because they share one GKE cluster.
+# includes the SHA, or after the run. Runs of the same commit wait, oldest
+# first, because they would publish the same version. This covers repeat PR
+# runs, repeat manual runs, and a manual run of master while the push run for
+# that commit is still going. None are cancelled. The integration tests still
+# run one at a time across all runs, because they share one GKE cluster.
 concurrency:
-  group: ci-${{ github.event.pull_request.head.sha || github.run_id }}
+  group: ci-${{ github.event.pull_request.head.sha || github.sha }}
   queue: max
 
 defaults:
