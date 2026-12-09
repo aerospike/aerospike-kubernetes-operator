@@ -413,6 +413,13 @@ type LoadBalancerSpec struct { //nolint:govet // for readability
 
 	// +optional
 	LoadBalancerSourceRanges []string `json:"loadBalancerSourceRanges,omitempty" patchStrategy:"merge"`
+
+	// IPFamilyPolicy of the load balancer Service. Defaults to SingleStack. PreferDualStack adds IPv6 on a
+	// dual-stack K8s cluster, where the cloud load balancer supports it; RequireDualStack also rejects a
+	// single-stack one.
+	// +kubebuilder:validation:Enum=SingleStack;PreferDualStack;RequireDualStack
+	// +optional
+	IPFamilyPolicy corev1.IPFamilyPolicy `json:"ipFamilyPolicy,omitempty"`
 }
 
 // ServiceSpec contains specification customizations for a Kubernetes service.
@@ -1368,12 +1375,14 @@ type AerospikeNetworkPolicy struct {
 
 	// LoadBalancerAlternateAccessAddress is the IPv4 address, IPv6 address, or FQDN of the
 	// cluster-level network load balancer or PSC endpoint advertised for alternate access.
+	// An IPv6 address needs advertise-ipv6 set in aerospikeConfig.service.
 	// Required when alternateAccess is 'networkLoadBalancer'.
 	// +optional
 	LoadBalancerAlternateAccessAddress string `json:"loadBalancerAlternateAccessAddress,omitempty"`
 
 	// LoadBalancerTLSAlternateAccessAddress is the IPv4 address, IPv6 address, or FQDN of the
 	// cluster-level network load balancer or PSC endpoint advertised for TLS alternate access.
+	// An IPv6 address needs advertise-ipv6 set in aerospikeConfig.service.
 	// Required when tlsAlternateAccess is 'networkLoadBalancer'.
 	// +optional
 	LoadBalancerTLSAlternateAccessAddress string `json:"loadBalancerTLSAlternateAccessAddress,omitempty"`
@@ -1456,14 +1465,14 @@ type AerospikePodStatus struct { //nolint:govet // for readability
 	// +optional
 	InitImage string `json:"initImage,omitempty"`
 
-	// PodIP in the K8s network.
+	// PodIP is the pod's primary IP in the K8s network.
 	PodIP string `json:"podIP"`
 
-	// HostInternalIP of the K8s host this pod is scheduled on.
+	// HostInternalIP is the primary internal IP of the K8s host this pod is scheduled on.
 	// +optional
 	HostInternalIP string `json:"hostInternalIP,omitempty"`
 
-	// HostExternalIP of the K8s host this pod is scheduled on.
+	// HostExternalIP is the primary external IP of the K8s host this pod is scheduled on.
 	// +optional
 	HostExternalIP string `json:"hostExternalIP,omitempty"`
 

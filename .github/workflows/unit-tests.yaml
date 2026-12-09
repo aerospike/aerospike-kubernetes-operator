@@ -8,7 +8,7 @@ on:
       - 'pkg/**'
       - 'internal/**'
       - 'go.mod'
-      - '.github/workflows/pkg-unit-tests.yaml'
+      - '.github/workflows/unit-tests.yaml'
   pull_request:
     branches:
       - master
@@ -16,7 +16,7 @@ on:
       - 'pkg/**'
       - 'internal/**'
       - 'go.mod'
-      - '.github/workflows/pkg-unit-tests.yaml'
+      - '.github/workflows/unit-tests.yaml'
 
 jobs:
   run-unit-tests:

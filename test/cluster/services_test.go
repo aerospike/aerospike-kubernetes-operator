@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"cmp"
 	goctx "context"
 	"fmt"
 	"time"
@@ -140,6 +141,38 @@ var _ = Describe(
 
 				By("Validate LB service is deleted")
 				validateLoadBalancerSvcDeleted(aeroCluster)
+			},
+		)
+
+		It(
+			"Validate LB ipFamilyPolicy update", func() {
+				By("DeployCluster with LB")
+
+				clusterNamespacedName := test.GetNamespacedName("load-balancer-ip-family", namespace)
+				aeroCluster = createDummyAerospikeCluster(clusterNamespacedName, 2)
+				aeroCluster.Spec.SeedsFinderServices.LoadBalancer = createLoadBalancer()
+				Expect(DeployCluster(k8sClient, ctx, aeroCluster)).ToNot(HaveOccurred())
+
+				validateLoadBalancerIPFamilyPolicy(ctx, aeroCluster, "")
+
+				// The policy is switched in place, so the LB must keep its IPv4 address.
+				lbAddress := loadBalancerIPv4Address(ctx, aeroCluster)
+
+				By("Set PreferDualStack")
+
+				aeroCluster.Spec.SeedsFinderServices.LoadBalancer.IPFamilyPolicy = corev1.IPFamilyPolicyPreferDualStack
+				Expect(updateCluster(k8sClient, ctx, aeroCluster)).ToNot(HaveOccurred())
+
+				validateLoadBalancerIPFamilyPolicy(ctx, aeroCluster, corev1.IPFamilyPolicyPreferDualStack)
+				Expect(loadBalancerIPv4Address(ctx, aeroCluster)).To(Equal(lbAddress))
+
+				By("Unset ipFamilyPolicy")
+
+				aeroCluster.Spec.SeedsFinderServices.LoadBalancer.IPFamilyPolicy = ""
+				Expect(updateCluster(k8sClient, ctx, aeroCluster)).ToNot(HaveOccurred())
+
+				validateLoadBalancerIPFamilyPolicy(ctx, aeroCluster, "")
+				Expect(loadBalancerIPv4Address(ctx, aeroCluster)).To(Equal(lbAddress))
 			},
 		)
 
@@ -378,6 +411,48 @@ func validateLoadBalancerExists(aeroCluster *asdbv1.AerospikeCluster) {
 	err := k8sClient.Get(goctx.TODO(), loadBalancerName(aeroCluster), service)
 	Expect(err).ToNot(HaveOccurred())
 	Expect(service.Spec.Type).To(BeEquivalentTo("LoadBalancer"))
+}
+
+// validateLoadBalancerIPFamilyPolicy checks the LB Service has the spec's ipFamilyPolicy, SingleStack when unset,
+// and IPv6 only when a dual-stack policy is set on a dual-stack K8s cluster.
+func validateLoadBalancerIPFamilyPolicy(
+	ctx goctx.Context, aeroCluster *asdbv1.AerospikeCluster, policy corev1.IPFamilyPolicy,
+) {
+	dualStackCluster, err := isDualStackCluster(ctx)
+	Expect(err).ToNot(HaveOccurred())
+
+	wantPolicy := cmp.Or(policy, corev1.IPFamilyPolicySingleStack)
+	wantFamilies := []corev1.IPFamily{corev1.IPv4Protocol}
+
+	if wantPolicy != corev1.IPFamilyPolicySingleStack && dualStackCluster {
+		wantFamilies = append(wantFamilies, corev1.IPv6Protocol)
+	}
+
+	service := &corev1.Service{}
+	Expect(k8sClient.Get(ctx, loadBalancerName(aeroCluster), service)).To(Succeed())
+	Expect(ptr.Deref(service.Spec.IPFamilyPolicy, "")).To(Equal(wantPolicy))
+	Expect(service.Spec.IPFamilies).To(Equal(wantFamilies))
+}
+
+// loadBalancerIPv4Address waits for the LB Service's IPv4 ingress, its IPv4 IP or the hostname some clouds give
+// instead, and returns it.
+func loadBalancerIPv4Address(ctx goctx.Context, aeroCluster *asdbv1.AerospikeCluster) string {
+	var address string
+
+	Eventually(func(g Gomega) {
+		service := &corev1.Service{}
+		g.Expect(k8sClient.Get(ctx, loadBalancerName(aeroCluster), service)).To(Succeed())
+
+		for _, ingress := range service.Status.LoadBalancer.Ingress {
+			if ingress.Hostname != "" || (ingress.IP != "" && !isIPv6Address(ingress.IP)) {
+				address = cmp.Or(ingress.Hostname, ingress.IP)
+			}
+		}
+
+		g.Expect(address).ToNot(BeEmpty(), "LoadBalancer Service %s has no IPv4 ingress", service.Name)
+	}, 5*time.Minute, 10*time.Second).Should(Succeed())
+
+	return address
 }
 
 func validateLoadBalancerSvcDeleted(aeroCluster *asdbv1.AerospikeCluster) {

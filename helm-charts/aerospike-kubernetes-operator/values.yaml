@@ -114,7 +114,7 @@ aerospikeKubernetesInitRegistry: "docker.io" # @schema nullable
 aerospikeKubernetesInitRegistryNamespace: "aerospike" # @schema nullable
 
 # -- Name and tag of aerospike-init image
-aerospikeKubernetesInitNameTag: "aerospike-kubernetes-init:2.6.0-dev1" # @schema nullable
+aerospikeKubernetesInitNameTag: "aerospike-kubernetes-init:2.6.0-dev2" # @schema nullable
 
 # -- Resources - limits / requests
 resources: # @schema hidden
