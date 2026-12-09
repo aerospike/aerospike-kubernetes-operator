@@ -44,8 +44,9 @@ func AerospikeAdminCredentials(
 		return "", "", nil
 	}
 
-	// If federal image, return empty user and empty password.
-	if asdbv1.IsFederal(desiredState.Image) {
+	// If federal image or enforce-fips is set, return empty user and empty password.
+	// Both only allow PKI logins, so the operator logs in with its client certificate.
+	if asdbv1.IsFederal(desiredState.Image) || asdbv1.IsFIPSEnforced(desiredState) {
 		return "", "", nil
 	}
 
@@ -207,6 +208,11 @@ func (r *SingleClusterReconciler) reconcileUsers(
 
 	isFederal := asdbv1.IsFederal(r.aeroCluster.Spec.Image)
 
+	// Status still has the federal image while the cluster moves from federal to enterprise.
+	// Federal never disables password login for its users, so the admin keeps the default password.
+	// Enterprise must disable it for every PKIOnly user.
+	wasFederal := asdbv1.IsFederal(r.aeroCluster.Status.Image)
+
 	for userName := range desired {
 		userSpec := desired[userName]
 		currUserSpec, found := current[userName]
@@ -240,9 +246,10 @@ func (r *SingleClusterReconciler) reconcileUsers(
 
 			password = &pwd
 
-		case (!found || asdbv1.IsAuthModeInternal(currUserSpec.AuthMode)) &&
+		case (!found || wasFederal || asdbv1.IsAuthModeInternal(currUserSpec.AuthMode)) &&
 			userSpec.AuthMode == asdbv1.AerospikeAuthModePKIOnly:
-			// Enterprise with PKIOnly or transitioning to PKIOnly: set "nopassword" to disable password auth
+			// Enterprise with PKIOnly, transitioning to PKIOnly, or moving from federal:
+			// set "nopassword" to disable password auth
 			pwd := "nopassword"
 			password = &pwd
 		}
