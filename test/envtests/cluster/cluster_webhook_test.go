@@ -2266,12 +2266,21 @@ var _ = Describe("AerospikeCluster validation", func() {
 				return current
 			}
 
-			It("allows federal to enterprise UBI with enforce-fips", func() {
-				current := createCluster(federalImage, false)
+			DescribeTable("allows on update",
+				func(oldImage string, oldEnforce bool, newImage string, newEnforce bool) {
+					current := createCluster(oldImage, oldEnforce)
 
-				setSpec(current, ubiImage, true)
-				Expect(envtests.K8sClient.Update(ctx, current)).To(Succeed())
-			})
+					setSpec(current, newImage, newEnforce)
+					Expect(envtests.K8sClient.Update(ctx, current)).To(Succeed())
+				},
+				Entry("federal to enterprise UBI with enforce-fips", federalImage, false, ubiImage, true),
+				// enforce-fips can be changed on a running enterprise UBI cluster.
+				Entry("enterprise UBI, enforce-fips turned on", ubiImage, false, ubiImage, true),
+				Entry("enterprise UBI, enforce-fips turned off", ubiImage, true, ubiImage, false),
+				// The federal build ignores enforce-fips, so any change is allowed.
+				Entry("federal, enforce-fips turned on", federalImage, false, federalImage, true),
+				Entry("federal, enforce-fips turned off", federalImage, true, federalImage, false),
+			)
 
 			DescribeTable("rejects on update",
 				func(oldImage string, oldEnforce bool, newImage string, newEnforce bool, msg string) {

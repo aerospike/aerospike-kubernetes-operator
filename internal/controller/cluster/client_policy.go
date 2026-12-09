@@ -179,8 +179,10 @@ func (r *SingleClusterReconciler) getClientPolicy(ctx context.Context) *as.Clien
 	// If federal image, or enforce-fips with access control, use PKI auth mode.
 	// Both reject password logins, even for the first login on a new cluster.
 	// Else if admin user is present in status, use its auth mode.
-	// We can't use spec admin user because for EE the spec can have PKI or Internal but for new EE clusters,
-	// the authMode must be Internal always for the first time.
+	// Use status, not spec, because the login must match what the server has now.
+	// The spec can hold an admin change that the operator has not applied yet.
+	// If status has no admin user (new cluster), keep the default Internal mode,
+	// since the server starts with the default admin password.
 	adminUser := asdbv1.GetAdminUserFromSpec(statusToSpec)
 
 	pkiOnly := asdbv1.IsFederal(r.aeroCluster.Spec.Image) ||

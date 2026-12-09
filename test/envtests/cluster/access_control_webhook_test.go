@@ -346,6 +346,49 @@ var _ = Describe("AerospikeCluster access control validation (envtests)", func()
 					Expect(err).ToNot(HaveOccurred())
 				})
 
+				DescribeTable("allows enforce-fips",
+					func(mutate func(aeroCluster *asdbv1.AerospikeCluster)) {
+						aeroCluster := testCluster.CreatePKIAuthEnabledCluster(clusterNamespacedName, 2)
+						aeroCluster.Spec.Image = fipsTestImage
+						mutate(aeroCluster)
+
+						Expect(envtests.K8sClient.Create(ctx, aeroCluster)).To(Succeed())
+					},
+					// The federal build ignores enforce-fips, so any value is allowed.
+					Entry("true with a federal image", func(aeroCluster *asdbv1.AerospikeCluster) {
+						aeroCluster.Spec.Image = testutil.BaseFederalImage + ":8.2.1.0"
+						serviceConf := aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyService].(map[string]interface{})
+						serviceConf[asdbv1.ConfKeyEnforceFIPS] = true
+					}),
+					Entry("false with a federal image", func(aeroCluster *asdbv1.AerospikeCluster) {
+						aeroCluster.Spec.Image = testutil.BaseFederalImage + ":8.2.1.0"
+						serviceConf := aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyService].(map[string]interface{})
+						serviceConf[asdbv1.ConfKeyEnforceFIPS] = false
+					}),
+					Entry("true without access control", func(aeroCluster *asdbv1.AerospikeCluster) {
+						aeroCluster.Spec.AerospikeAccessControl = nil
+						delete(aeroCluster.Spec.AerospikeConfig.Value, asdbv1.ConfKeySecurity)
+						serviceConf := aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyService].(map[string]interface{})
+						serviceConf[asdbv1.ConfKeyEnforceFIPS] = true
+					}),
+					// An unset enforce-fips counts as false, so the racks have the same value.
+					Entry("false in one rack and unset in another", func(aeroCluster *asdbv1.AerospikeCluster) {
+						aeroCluster.Spec.RackConfig.Racks = []asdbv1.Rack{
+							{ID: 1},
+							{
+								ID: 2,
+								InputAerospikeConfig: &asdbv1.AerospikeConfigSpec{
+									Value: map[string]interface{}{
+										asdbv1.ConfKeyService: map[string]interface{}{
+											asdbv1.ConfKeyEnforceFIPS: false,
+										},
+									},
+								},
+							},
+						}
+					}),
+				)
+
 				It("allows Internal users when every rack overrides enforce-fips to false", func() {
 					accessControl := &asdbv1.AerospikeAccessControlSpec{
 						Users: []asdbv1.AerospikeUserSpec{
@@ -1362,6 +1405,52 @@ var _ = Describe("AerospikeCluster access control validation (envtests)", func()
 							"user admin is not allowed to update authMode from PKI to Internal").
 						Validate(err)
 				})
+			})
+		})
+
+		Context("spec.aerospikeConfig.service.enforce-fips", func() {
+			// createInternalAdminCluster deploys a UBI cluster whose admin uses Internal auth.
+			// It has operatorClientCert, so its users can move to PKIOnly later.
+			createInternalAdminCluster := func() *asdbv1.AerospikeCluster {
+				GinkgoHelper()
+
+				aeroCluster := testCluster.CreatePKIAuthEnabledCluster(clusterNamespacedName, 2)
+				aeroCluster.Spec.Image = fipsTestImage
+				aeroCluster.Spec.AerospikeAccessControl.Users[0].AuthMode = asdbv1.AerospikeAuthModeInternal
+				aeroCluster.Spec.AerospikeAccessControl.Users[0].SecretName = test.AuthSecretName
+				Expect(envtests.K8sClient.Create(ctx, aeroCluster)).To(Succeed())
+
+				current, err := testCluster.GetCluster(envtests.K8sClient, ctx, clusterNamespacedName)
+				Expect(err).ToNot(HaveOccurred())
+
+				return current
+			}
+
+			setEnforceFIPS := func(aeroCluster *asdbv1.AerospikeCluster) {
+				serviceConf := aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyService].(map[string]interface{})
+				serviceConf[asdbv1.ConfKeyEnforceFIPS] = true
+			}
+
+			It("fails when enforce-fips is added while a user is Internal", func() {
+				current := createInternalAdminCluster()
+
+				setEnforceFIPS(current)
+				err := envtests.K8sClient.Update(ctx, current)
+				Expect(err).To(HaveOccurred())
+
+				envtests.NewStatusErrorMatcher().
+					WithMessageSubstrings(testutil.WebhookErrorPrefix,
+						"authMode for all users must be PKIOnly when service.enforce-fips is true").
+					Validate(err)
+			})
+
+			It("allows enforce-fips with users switched to PKIOnly in the same update", func() {
+				current := createInternalAdminCluster()
+
+				current.Spec.AerospikeAccessControl.Users[0].AuthMode = asdbv1.AerospikeAuthModePKIOnly
+				current.Spec.AerospikeAccessControl.Users[0].SecretName = ""
+				setEnforceFIPS(current)
+				Expect(envtests.K8sClient.Update(ctx, current)).To(Succeed())
 			})
 		})
 

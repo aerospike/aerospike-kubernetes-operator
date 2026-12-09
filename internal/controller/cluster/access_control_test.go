@@ -21,7 +21,10 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	asdbv1 "github.com/aerospike/aerospike-kubernetes-operator/v4/api/v1"
 )
@@ -94,6 +97,74 @@ func TestGetUserPasswordFederalToEnterprise(t *testing.T) {
 
 			// PKIOnly users never ask the password provider, so it can be nil.
 			got, err := r.getUserPassword(context.Background(), tc.userName, &pkiUser, current, nil)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
+// TestGetUserPasswordEnterprise checks the password choice on an enterprise cluster.
+// A PKIOnly user gets "nopassword" when its password login may still work.
+// An Internal user gets the password from its secret.
+func TestGetUserPasswordEnterprise(t *testing.T) {
+	const (
+		enterpriseImage = "aerospike/aerospike-server-enterprise-ubi:8.2.1.0"
+		userName        = "app"
+		secretName      = "app-secret"
+		password        = "app-pass"
+	)
+
+	pkiUser := asdbv1.AerospikeUserSpec{
+		AuthMode: asdbv1.AerospikeAuthModePKIOnly,
+		Roles:    []string{"read-write"},
+	}
+
+	internalUser := asdbv1.AerospikeUserSpec{
+		AuthMode:   asdbv1.AerospikeAuthModeInternal,
+		SecretName: secretName,
+		Roles:      []string{"read-write"},
+	}
+
+	tests := []struct {
+		current  map[string]asdbv1.AerospikeUserSpec
+		want     *string
+		userSpec *asdbv1.AerospikeUserSpec
+		name     string
+	}{
+		{
+			name:     "new PKIOnly user",
+			userSpec: &pkiUser,
+			current:  map[string]asdbv1.AerospikeUserSpec{},
+			want:     ptr.To("nopassword"),
+		},
+		{
+			name:     "user switching from Internal to PKIOnly",
+			userSpec: &pkiUser,
+			current:  map[string]asdbv1.AerospikeUserSpec{userName: internalUser},
+			want:     ptr.To("nopassword"),
+		},
+		{
+			name:     "new Internal user",
+			userSpec: &internalUser,
+			current:  map[string]asdbv1.AerospikeUserSpec{},
+			want:     ptr.To(password),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ac := getMinimalCluster()
+			ac.Spec.Image = enterpriseImage
+			ac.Status.Image = enterpriseImage
+
+			secret := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: namespace},
+				Data:       map[string][]byte{"password": []byte(password)},
+			}
+
+			r := newTestReconciler(t, ac, &interceptor.Funcs{}, secret)
+
+			got, err := r.getUserPassword(t.Context(), userName, tc.userSpec, tc.current, r.getPasswordProvider())
 			require.NoError(t, err)
 			require.Equal(t, tc.want, got)
 		})

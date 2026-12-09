@@ -1,0 +1,109 @@
+package v1
+
+import (
+	"testing"
+)
+
+// TestIsUBIImage checks that only the last part of the repository name decides UBI.
+// The tag, the registry and the other path parts must not count.
+func TestIsUBIImage(t *testing.T) {
+	tests := []struct {
+		image string
+		want  bool
+	}{
+		{image: "aerospike/aerospike-server-enterprise-ubi:8.2.1.0", want: true},
+		{image: "aerospike-server-enterprise-ubi:8.2.1.0", want: true},
+		{image: "registry.corp.com/mirror/aerospike-server-enterprise-ubi:8.2.1.0", want: true},
+		{image: "registry.corp.com:5000/aerospike-server-enterprise-ubi:8.2.1.0", want: true},
+		{image: "aerospike/aerospike-server-enterprise-ubi@sha256:0123abcd", want: true},
+		{image: "aerospike/aerospike-server-enterprise-UBI:8.2.1.0", want: true},
+		{image: "aerospike/aerospike-server-enterprise:8.2.1.0", want: false},
+		{image: "aerospike/aerospike-server-enterprise:8.2.1.0-ubi", want: false},
+		{image: "ubi/aerospike-server-enterprise:8.2.1.0", want: false},
+		{image: "aerospike/aerospike-server-enterprise-ubi9:8.2.1.0", want: false},
+		{image: "aerospike/aerospike-server-federal:8.2.1.0", want: false},
+		{image: "", want: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.image, func(t *testing.T) {
+			if got := IsUBIImage(tc.image); got != tc.want {
+				t.Errorf("IsUBIImage(%q) = %v, want %v", tc.image, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestIsFIPSEnforced checks that the rack configs decide, and that the cluster
+// config counts only when there are no racks.
+func TestIsFIPSEnforced(t *testing.T) {
+	config := func(enforce interface{}) *AerospikeConfigSpec {
+		service := map[string]interface{}{}
+		if enforce != nil {
+			service[ConfKeyEnforceFIPS] = enforce
+		}
+
+		return &AerospikeConfigSpec{Value: map[string]interface{}{ConfKeyService: service}}
+	}
+
+	rack := func(id int, enforce interface{}) Rack {
+		return Rack{ID: id, AerospikeConfig: *config(enforce)}
+	}
+
+	tests := []struct {
+		cluster *AerospikeConfigSpec
+		name    string
+		racks   []Rack
+		want    bool
+	}{
+		{
+			name:    "no racks, cluster true",
+			cluster: config(true),
+			want:    true,
+		},
+		{
+			name:    "no racks, cluster unset",
+			cluster: config(nil),
+			want:    false,
+		},
+		{
+			name:    "no racks, cluster false",
+			cluster: config(false),
+			want:    false,
+		},
+		{
+			name:    "every rack overrides cluster true to false",
+			cluster: config(true),
+			racks:   []Rack{rack(1, false), rack(2, false)},
+			want:    false,
+		},
+		{
+			name:    "one rack true",
+			cluster: config(nil),
+			racks:   []Rack{rack(1, true), rack(2, nil)},
+			want:    true,
+		},
+		{
+			name:    "no service section",
+			cluster: &AerospikeConfigSpec{Value: map[string]interface{}{}},
+			want:    false,
+		},
+		{
+			name: "no aerospikeConfig",
+			want: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := &AerospikeClusterSpec{
+				AerospikeConfig: tc.cluster,
+				RackConfig:      RackConfig{Racks: tc.racks},
+			}
+
+			if got := IsFIPSEnforced(spec); got != tc.want {
+				t.Errorf("IsFIPSEnforced() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
