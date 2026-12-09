@@ -24,17 +24,13 @@ on:
         type: string
         required: true
       artifact-version:
-        description: Timestamped version of the helm charts and the OLM zip, and the folder they are uploaded under in JFrog
+        description: Version of the helm charts and the OLM zip, and the folder they are uploaded under in JFrog. Timestamped, except on the nightly run.
         type: string
         required: true
       init-name-tag:
         description: Init image name and tag that the chart and the OLM bundle deploy
         type: string
         required: true
-      publish-manifests:
-        description: Package the helm charts and upload the OLM manifests
-        type: boolean
-        default: true
     outputs:
       bundle-image:
         description: OLM bundle image, as its immutable tag
@@ -99,7 +95,6 @@ jobs:
   helm-charts:
     name: Helm charts
     needs: operator-image
-    if: inputs.publish-manifests
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -162,7 +157,7 @@ jobs:
           done
 
       # Same layout as the shared deploy workflow: <chart>/<version>/<chart>-<version>.tgz,
-      # with the timestamped version. --flat stops the local dist/ folder from
+      # with the artifact version. --flat stops the local dist/ folder from
       # becoming part of the path.
       - name: Upload charts to JFrog
         run: |
@@ -228,9 +223,8 @@ jobs:
 
       # The manifests are what the Red Hat community operators PR needs, so they
       # travel in the release bundle, as one zip of bundle/ (manifests/ and
-      # metadata/ at its root) under aerospike-kubernetes-operator/<version>-<timestamp>/.
+      # metadata/ at its root) under aerospike-kubernetes-operator/<artifact-version>/.
       - name: Upload bundle manifests to JFrog
-        if: inputs.publish-manifests
         run: |
           zip_file="aerospike-kubernetes-operator-olm-${ARTIFACT_VERSION}.zip"
           (cd bundle && zip -qr "../$zip_file" .)

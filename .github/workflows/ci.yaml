@@ -1,4 +1,4 @@
-# CI for pull requests, master and the nightly run.
+# CI for pull requests, master, the nightly run and manual runs.
 # Replaces the Jenkins job.
 #
 #   prepare -> build -> release bundle -> promote to DEV -> integration tests -> promote to TEST (master only)
@@ -13,9 +13,15 @@
 # failure doesn't hold it back. A master build goes on to TEST only after the
 # integration tests pass.
 #
-# The nightly run only builds, pushes and tests the images. It skips the helm
-# charts, the OLM manifests upload and the release bundle, so its integration
-# tests start right after the build.
+# The nightly run builds and uploads the images, helm charts and OLM manifests,
+# and runs the integration tests. It makes no release bundle, so its
+# integration tests start right after the build. Its charts and OLM zip use the
+# fixed version <base>-nightly, so each nightly overwrites the last one.
+#
+# A manual run (Actions > CI > Run workflow) builds the chosen branch as it is,
+# not merged with master, and runs the chosen suites. It makes a release bundle
+# and promotes it to DEV, like a PR. A manual run of master also promotes to
+# TEST, but only when it runs all suites with no focus.
 #
 # Secrets: SNYK_TOKEN, AKO_FEATURES_CONF_B64, GKE_WIF_PROVIDER, GKE_SERVICE_ACCOUNT,
 #          GKE_PROJECT, GKE_LOCATION, GKE_CLUSTER, AWS_S3_ROLE_ARN
@@ -30,17 +36,33 @@ on:
   # Nightly run: 20:00 UTC on Monday, Wednesday and Friday
   schedule:
     - cron: "0 20 * * 1,3,5"
+  # Manual run on any branch
+  workflow_dispatch:
+    inputs:
+      suites:
+        description: Integration test suites to run
+        type: choice
+        options:
+          - all
+          - cluster-test
+          - backup-test
+        default: all
+      focus:
+        description: Ginkgo focus for cluster-test; empty runs the whole suite
+        type: string
+        default: ""
 
 permissions: {}
 
 # Commits run in parallel, even on the same PR, because each commit's images,
 # charts, build-info and release bundle are named after its version, which
-# includes the SHA, or after the run. Only repeat runs of the same commit wait,
-# oldest first. None are cancelled. Other runs get their own group, so they
-# never wait. The integration tests still run one at a time across all runs,
-# because they share one GKE cluster.
+# includes the SHA, or after the run. Runs of the same commit wait, oldest
+# first, because they would publish the same version. This covers repeat PR
+# runs, repeat manual runs, and a manual run of master while the push run for
+# that commit is still going. None are cancelled. The integration tests still
+# run one at a time across all runs, because they share one GKE cluster.
 concurrency:
-  group: ci-${{ github.event.pull_request.head.sha || github.run_id }}
+  group: ci-${{ github.event.pull_request.head.sha || github.sha }}
   queue: max
 
 defaults:
@@ -63,7 +85,7 @@ jobs:
       id-token: write
     outputs:
       version: ${{ steps.version.outputs.version }}              # Version of everything this run builds
-      artifact-version: ${{ steps.version.outputs.artifact-version }}  # Timestamped version of the helm charts and OLM zip
+      artifact-version: ${{ steps.version.outputs.artifact-version }}  # Version of the helm charts and OLM zip: timestamped, or fixed on nightly
       init-build: ${{ steps.init.outputs.tag }}                  # Init build-info number in JFrog
       init-name-tag: ${{ steps.init-image.outputs.name-tag }}    # Timestamped init image the operator deploys
       suites: ${{ steps.tests.outputs.suites }}                  # Integration test suites to run
@@ -128,6 +150,16 @@ jobs:
               label=$(echo "$GITHUB_REF_NAME" |
                 tr '[:upper:]' '[:lower:]' |
                 sed -E 's/[^a-z0-9]+/-/g; s/^-+|-+$//g')
+
+              # OLM puts the CSV name, aerospike-kubernetes-operator.v<version>,
+              # in a label on the operator Deployment. Label values can be at
+              # most 63 characters, so cut the branch name to fit. The 9 is the
+              # two dashes and the 7-character SHA around the label.
+              csv_prefix="aerospike-kubernetes-operator.v"
+              max=$((63 - ${#csv_prefix} - ${#base} - 9))
+              label="${label:0:max}"
+              # Drop a dash left at the end by the cut.
+              label="${label%-}"
               ;;
           esac
 
@@ -135,11 +167,20 @@ jobs:
 
           echo "version=$base-$label-$short_sha" | tee -a "$GITHUB_OUTPUT"
 
-          # The helm charts and the OLM zip share one timestamp, in the image
-          # tags' format, so every build uploads them to new paths. A DEV
-          # promotion locks the old ones. Helm needs semver, so it follows a
-          # dash, not the images' underscore.
-          echo "artifact-version=$base-$label-$short_sha-$(date --utc +%Y%m%dT%H%M%SZ)" | tee -a "$GITHUB_OUTPUT"
+          # The nightly charts and OLM zip use a fixed version, e.g.
+          # 4.8.0-nightly, so the latest nightly is always at the same path.
+          # Each nightly overwrites the last one. Nightly makes no release
+          # bundle, so no DEV promotion locks these paths.
+          #
+          # Other runs give the helm charts and the OLM zip one timestamp, in
+          # the image tags' format, so every build uploads them to new paths.
+          # A DEV promotion locks the old ones. Helm needs semver, so it
+          # follows a dash, not the images' underscore.
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
+            echo "artifact-version=$base-nightly" | tee -a "$GITHUB_OUTPUT"
+          else
+            echo "artifact-version=$base-$label-$short_sha-$(date --utc +%Y%m%dT%H%M%SZ)" | tee -a "$GITHUB_OUTPUT"
+          fi
 
       # The init CI stores its build-info under INIT_TAG, so INIT_TAG is also
       # the init build number in JFrog.
@@ -185,7 +226,34 @@ jobs:
         id: tests
         env:
           BASE_REF: ${{ github.base_ref }}
+          SUITES: ${{ inputs.suites }}
+          FOCUS: ${{ inputs.focus }}
         run: |
+          # A manual run takes the suites and focus from its inputs.
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            # A newline would let the focus add its own lines to GITHUB_OUTPUT.
+            if [[ "$FOCUS" == *$'\n'* ]]; then
+              echo "::error::The focus must be a single line"
+              exit 1
+            fi
+
+            case "$SUITES" in
+              all)
+                hack/ci/select-tests.sh all | grep '^suites='
+                ;;
+              cluster-test | backup-test)
+                echo "suites=[\"$SUITES\"]"
+                ;;
+              *)
+                echo "::error::Unknown suites input '$SUITES'" >&2
+                exit 1
+                ;;
+            esac | tee -a "$GITHUB_OUTPUT"
+
+            echo "focus=$FOCUS" | tee -a "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
           # Pick suites from the PR's changes.
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             git diff --name-only "origin/$BASE_REF...HEAD" | hack/ci/select-tests.sh
@@ -204,9 +272,8 @@ jobs:
     uses: ./.github/workflows/build.yaml
     with:
       version: ${{ needs.prepare.outputs.version }}              # Version for the images, charts and OLM bundle
-      artifact-version: ${{ needs.prepare.outputs.artifact-version }}  # Timestamped version for the charts and OLM zip
+      artifact-version: ${{ needs.prepare.outputs.artifact-version }}  # Version for the charts and OLM zip
       init-name-tag: ${{ needs.prepare.outputs.init-name-tag }}  # Init image the chart and OLM bundle deploy
-      publish-manifests: ${{ github.event_name != 'schedule' }}  # Nightly skips charts and OLM manifests upload
     secrets: inherit
 
   release-bundle:
@@ -268,11 +335,16 @@ jobs:
 
   # Only master builds go on to TEST, and only after the integration tests pass.
   # PR builds stop at DEV. The nightly run never gets here, because it skips
-  # promote-dev.
+  # promote-dev. A manual run of master goes on to TEST only when it runs all
+  # suites with no focus, so a partial test run can't promote.
   promote-test:
     name: Promote release bundle to TEST
     needs: [prepare, release-bundle, integration-tests, promote-dev]
-    if: github.ref == 'refs/heads/master' && needs.integration-tests.result == 'success'  # Master only, after tests pass
+    if: >-
+      github.ref == 'refs/heads/master' &&
+      needs.integration-tests.result == 'success' &&
+      (github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && inputs.suites == 'all' && inputs.focus == ''))
     permissions:
       attestations: write
       contents: read

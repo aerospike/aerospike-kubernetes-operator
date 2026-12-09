@@ -90,10 +90,13 @@ if [ -n "${OPERATOR_PULL_CRED_PATH:-}" ]; then
 fi
 
 if [ "$TEST_TYPE" = "cluster-test" ]; then
-   make cluster-test FOCUS="$FOCUS" ARGS="$ARGS"
+   # FOCUS goes in the environment, not on the make command line. make expands
+   # $ in command-line values, so a focus like Foo$|Bar would become FooBar.
+   FOCUS="$FOCUS" make cluster-test ARGS="$ARGS"
 elif [ "$TEST_TYPE" = "backup-test" ]; then
    # -k runs every suite even if an earlier one fails, and still exits non-zero.
    make -k backup-service-test backup-test restore-test ARGS="$ARGS"
 elif [ "$TEST_TYPE" = "all-test" ]; then
-   make -k all-test FOCUS="$FOCUS" ARGS="$ARGS"
+   # FOCUS goes in the environment for the same reason as cluster-test above.
+   FOCUS="$FOCUS" make -k all-test ARGS="$ARGS"
 fi
