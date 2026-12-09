@@ -109,9 +109,13 @@ const (
 	ConfigKeyCgroupMemTracking        = "cgroup-mem-tracking"
 	ConfKeyMigrateFillDelay           = "migrate-fill-delay"
 	ConfKeyServiceIndexCheckpointPath = "index-checkpoint-path"
+	ConfKeyEnforceFIPS                = "enforce-fips"
 
 	// Defaults.
 	DefaultWorkDirectory = "/opt/aerospike"
+
+	// UBIRepoSuffix ends the repository name of UBI enterprise images, e.g. aerospike-server-enterprise-ubi.
+	UBIRepoSuffix = "-ubi"
 )
 
 const (
@@ -805,6 +809,48 @@ func IsPathParentOrSame(dir1, dir2 string) bool {
 // IsFederal indicates if the image is a federal image.
 func IsFederal(image string) bool {
 	return strings.Contains(strings.ToLower(image), "federal")
+}
+
+// IsUBIImage indicates if the image is a UBI enterprise image, e.g. aerospike/aerospike-server-enterprise-ubi:8.2.1.0.
+// Only the last part of the repository name is checked, so the registry and path can't match.
+func IsUBIImage(image string) bool {
+	_, name, _ := ParseDockerImageTag(image)
+
+	// Drop a digest, e.g. repo@sha256:...
+	name, _, _ = strings.Cut(name, "@")
+	repo := name[strings.LastIndex(name, "/")+1:]
+
+	return strings.HasSuffix(strings.ToLower(repo), UBIRepoSuffix)
+}
+
+// IsFIPSEnforced indicates if service.enforce-fips is true in the rack configs.
+// The webhook requires the same enforce-fips value in all racks.
+// Rack configs hold the cluster config merged with the rack overrides.
+// The cluster config is checked only when there are no racks.
+// Such nodes run in FIPS mode, where the server rejects password logins.
+func IsFIPSEnforced(spec *AerospikeClusterSpec) bool {
+	configs := make([]map[string]interface{}, 0, len(spec.RackConfig.Racks)+1)
+
+	for idx := range spec.RackConfig.Racks {
+		configs = append(configs, spec.RackConfig.Racks[idx].AerospikeConfig.Value)
+	}
+
+	if len(configs) == 0 && spec.AerospikeConfig != nil {
+		configs = append(configs, spec.AerospikeConfig.Value)
+	}
+
+	for _, config := range configs {
+		serviceConf, ok := config[ConfKeyService].(map[string]interface{})
+		if !ok {
+			continue
+		}
+
+		if enforce, _ := serviceConf[ConfKeyEnforceFIPS].(bool); enforce {
+			return true
+		}
+	}
+
+	return false
 }
 
 func GetClientAuthMode(authMode AerospikeAuthMode) as.AuthMode {

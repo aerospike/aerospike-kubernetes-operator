@@ -44,8 +44,9 @@ func AerospikeAdminCredentials(
 		return "", "", nil
 	}
 
-	// If federal image, return empty user and empty password.
-	if asdbv1.IsFederal(desiredState.Image) {
+	// If federal image or enforce-fips is set, return empty user and empty password.
+	// Both only allow PKI logins, so the operator logs in with its client certificate.
+	if asdbv1.IsFederal(desiredState.Image) || asdbv1.IsFIPSEnforced(desiredState) {
 		return "", "", nil
 	}
 
@@ -205,47 +206,15 @@ func (r *SingleClusterReconciler) reconcileUsers(
 	// update does not disrupt reconciliation.
 	var adminUpdateCmd *aerospikeUserCreateUpdate
 
-	isFederal := asdbv1.IsFederal(r.aeroCluster.Spec.Image)
-
 	for userName := range desired {
 		userSpec := desired[userName]
-		currUserSpec, found := current[userName]
 
-		// password determines whether to set/update the user's password:
-		//   - nil: don't change the password (user already configured correctly)
-		//   - "": empty password (for PKIOnly users on federal images)
-		//   - "nopassword": disable password auth (for PKIOnly users on Enterprise images)
-		//   - <real password>: actual password from secret for Internal auth users
-
-		var password *string
+		password, err := r.getUserPassword(ctx, userName, &userSpec, current, passwordProvider)
+		if err != nil {
+			return err
+		}
 
 		isAdmin := userName == asdbv1.AdminUsername
-
-		switch {
-		case isFederal:
-			// Federal images only support PKIOnly authentication mode.
-			// For new non-admin users, set an empty password.
-			// Admin users and existing users don't need password changes.
-			if !found && !isAdmin {
-				pwd := ""
-				password = &pwd
-			}
-
-		case asdbv1.IsAuthModeInternal(userSpec.AuthMode):
-			// Enterprise with Internal auth: real password from provider
-			pwd, err := passwordProvider.Get(ctx, userName, &userSpec)
-			if err != nil {
-				return err
-			}
-
-			password = &pwd
-
-		case (!found || asdbv1.IsAuthModeInternal(currUserSpec.AuthMode)) &&
-			userSpec.AuthMode == asdbv1.AerospikeAuthModePKIOnly:
-			// Enterprise with PKIOnly or transitioning to PKIOnly: set "nopassword" to disable password auth
-			pwd := "nopassword"
-			password = &pwd
-		}
 
 		cmd := aerospikeUserCreateUpdate{
 			name: userName, password: password, roles: userSpec.Roles,
@@ -270,6 +239,59 @@ func (r *SingleClusterReconciler) reconcileUsers(
 	}
 
 	return nil
+}
+
+// getUserPassword returns the password to set for a user. The result means:
+//   - nil: don't change the password (user already configured correctly)
+//   - "": empty password (for PKIOnly users on federal images)
+//   - "nopassword": disable password auth (for PKIOnly users on Enterprise images)
+//   - <real password>: actual password from secret for Internal auth users
+func (r *SingleClusterReconciler) getUserPassword(
+	ctx context.Context, userName string, userSpec *asdbv1.AerospikeUserSpec,
+	current map[string]asdbv1.AerospikeUserSpec, passwordProvider AerospikeUserPasswordProvider,
+) (*string, error) {
+	isFederal := asdbv1.IsFederal(r.aeroCluster.Spec.Image)
+
+	// Status still has the federal image while the cluster moves from federal to enterprise.
+	// Federal never disables password login for its users, so the admin keeps the default password.
+	// Enterprise must disable it for every PKIOnly user.
+	wasFederal := asdbv1.IsFederal(r.aeroCluster.Status.Image)
+
+	currUserSpec, found := current[userName]
+	isAdmin := userName == asdbv1.AdminUsername
+
+	switch {
+	case isFederal:
+		// Federal images only support PKIOnly authentication mode.
+		// For new non-admin users, set an empty password.
+		// Admin users and existing users don't need password changes.
+		if !found && !isAdmin {
+			pwd := ""
+			return &pwd, nil
+		}
+
+	case asdbv1.IsAuthModeInternal(userSpec.AuthMode):
+		// Enterprise with Internal auth: real password from provider
+		pwd, err := passwordProvider.Get(ctx, userName, userSpec)
+		if err != nil {
+			return nil, err
+		}
+
+		return &pwd, nil
+
+	case (!found || wasFederal || asdbv1.IsAuthModeInternal(currUserSpec.AuthMode)) &&
+		userSpec.AuthMode == asdbv1.AerospikeAuthModePKIOnly:
+		// Enterprise PKIOnly user whose password login may still work. Disable it when:
+		//   - !found: the user is new.
+		//   - wasFederal: the cluster is moving from federal. Federal never disabled
+		//     password login, so the admin still has the default password.
+		//   - Internal in status: the user is switching from Internal to PKIOnly.
+		// Otherwise the user is already PKIOnly on enterprise and needs no change.
+		pwd := "nopassword"
+		return &pwd, nil
+	}
+
+	return nil, nil
 }
 
 // privilegeStringToAerospikePrivilege converts privilegeString to an Aerospike privilege.
