@@ -26,7 +26,10 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	"github.com/aerospike/aerospike-management-lib/asconfig"
+
 	asdbv1 "github.com/aerospike/aerospike-kubernetes-operator/v4/api/v1"
+	"github.com/aerospike/aerospike-kubernetes-operator/v4/pkg/configschema"
 )
 
 // ptrUint32 returns a pointer to v.
@@ -524,4 +527,72 @@ namespace dev {
 			podWithConf("namespace test {\n}\nnamespace test {\n}\n"))
 		require.Error(t, err)
 	})
+}
+
+// TestGetConfDiffSetDefaultTTLMinusOne pins that set default-ttl -1 (never expire) is
+// applied dynamically as -1, and not as 0, which means "use the namespace default-ttl".
+func TestGetConfDiffSetDefaultTTLMinusOne(t *testing.T) {
+	schemaMap, err := configschema.NewSchemaMap()
+	require.NoError(t, err)
+	asconfig.InitFromMap(logr.Discard(), schemaMap)
+
+	const key = "namespaces.{test}.sets.{s1}.default-ttl"
+
+	// Numbers are float64, as json.Unmarshal decodes the CR's aerospikeConfig.
+	spec := func(ttl float64) map[string]interface{} {
+		return map[string]interface{}{
+			"service": map[string]interface{}{"proto-fd-max": float64(15000)},
+			"namespaces": []interface{}{
+				map[string]interface{}{
+					"name":               "test",
+					"replication-factor": float64(2),
+					"nsup-period":        float64(60),
+					"storage-engine": map[string]interface{}{
+						"type":      "memory",
+						"data-size": float64(1073741824),
+					},
+					"sets": []interface{}{
+						map[string]interface{}{"name": "s1", "default-ttl": ttl},
+					},
+				},
+			},
+		}
+	}
+
+	// The pod annotation holds the config text rendered from the spec the pod last applied.
+	annotations := func(ttl float64) map[string]string {
+		asConf, err := asconfig.NewMapAsConfig(logr.Discard(), spec(ttl))
+		require.NoError(t, err)
+
+		return map[string]string{asdbv1.AerospikeConfAnnotation: asConf.ToConfFile()}
+	}
+
+	testCases := []struct {
+		want       interface{} // nil means no diff
+		name       string
+		specTTL    float64
+		runningTTL float64
+	}{
+		{name: "-1 from 3600", specTTL: -1, runningTTL: 3600, want: int64(-1)},
+		{name: "-1 from 0", specTTL: -1, runningTTL: 0, want: int64(-1)},
+		{name: "3600 from -1", specTTL: 3600, runningTTL: -1, want: uint64(3600)},
+		{name: "-1 unchanged", specTTL: -1, runningTTL: -1},
+	}
+
+	for _, version := range []string{"7.0.0.26", "8.2.1.0"} {
+		for _, tc := range testCases {
+			t.Run(version+" "+tc.name, func(t *testing.T) {
+				diff, err := getConfDiff(logr.Discard(), spec(tc.specTTL), annotations(tc.runningTTL), version)
+				require.NoError(t, err)
+
+				if tc.want == nil {
+					require.Empty(t, diff)
+					return
+				}
+
+				require.Equal(t, tc.want, diff[key][asconfig.Update])
+				require.True(t, isAllDynamicConfig(logr.Discard(), diff, version))
+			})
+		}
+	}
 }
