@@ -1901,7 +1901,7 @@ func validateAerospikeConfig(
 		return nil, err
 	}
 
-	if err := validateNetworkConfig(configSpec.Value, clientCert); err != nil {
+	if err := validateNetworkConfig(version, configSpec.Value, clientCert); err != nil {
 		return nil, err
 	}
 
@@ -1916,12 +1916,16 @@ func validateAerospikeConfig(
 	return cgroupMemTrackingWarning(version, configSpec.Value), nil
 }
 
-func validateNetworkConfig(config map[string]interface{},
+func validateNetworkConfig(version string, config map[string]interface{},
 	operatorClientCert *asdbv1.AerospikeOperatorClientCertSpec,
 ) error {
 	// network conf
 	networkConf := config["network"].(map[string]interface{})
 	serviceConf := networkConf[asdbv1.ConfKeyNetworkService]
+
+	if err := validateTLSProtocols(version, config); err != nil {
+		return err
+	}
 
 	return validateTLSClientNames(
 		serviceConf.(map[string]interface{}), operatorClientCert,
@@ -2201,6 +2205,10 @@ func validateAerospikeConfigUpdate(
 	oldConf := outgoingSpec.Value
 
 	if err := validation.ValidateAerospikeConfigUpdateWithoutSchema(oldConf, newConf); err != nil {
+		return err
+	}
+
+	if err := validateTLSProtocolsUpdate(incomingSpec, outgoingSpec, currentStatus); err != nil {
 		return err
 	}
 
