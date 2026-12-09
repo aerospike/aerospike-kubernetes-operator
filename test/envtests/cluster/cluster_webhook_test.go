@@ -2532,6 +2532,68 @@ var _ = Describe("AerospikeCluster validation", func() {
 			})
 		})
 
+		Context("spec.image and enforce-fips (edition change)", func() {
+			const (
+				federalImage = testutil.BaseFederalImage + ":8.2.1.0"
+				ubuntuImage  = testutil.BaseEnterpriseImage + ":8.2.1.0"
+				ubiImage     = testutil.BaseEnterpriseImage + "-ubi:8.2.1.0"
+			)
+
+			// setSpec sets the image and service.enforce-fips. An enforce value of false removes the key.
+			setSpec := func(aeroCluster *asdbv1.AerospikeCluster, image string, enforce bool) {
+				aeroCluster.Spec.Image = image
+
+				serviceConf := aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyService].(map[string]interface{})
+				if enforce {
+					serviceConf[asdbv1.ConfKeyEnforceFIPS] = true
+				} else {
+					delete(serviceConf, asdbv1.ConfKeyEnforceFIPS)
+				}
+			}
+
+			// createCluster deploys a PKIOnly cluster with the given spec and returns it from the API.
+			createCluster := func(image string, enforce bool) *asdbv1.AerospikeCluster {
+				GinkgoHelper()
+
+				aeroCluster := testCluster.CreatePKIAuthEnabledCluster(updateValidationClusterNamespacedName, 2)
+				setSpec(aeroCluster, image, enforce)
+				Expect(envtests.K8sClient.Create(ctx, aeroCluster)).To(Succeed())
+
+				current, err := testCluster.GetCluster(envtests.K8sClient, ctx, updateValidationClusterNamespacedName)
+				Expect(err).ToNot(HaveOccurred())
+
+				return current
+			}
+
+			It("allows federal to enterprise UBI with enforce-fips", func() {
+				current := createCluster(federalImage, false)
+
+				setSpec(current, ubiImage, true)
+				Expect(envtests.K8sClient.Update(ctx, current)).To(Succeed())
+			})
+
+			DescribeTable("rejects on update",
+				func(oldImage string, oldEnforce bool, newImage string, newEnforce bool, msg string) {
+					current := createCluster(oldImage, oldEnforce)
+
+					setSpec(current, newImage, newEnforce)
+					err := envtests.K8sClient.Update(ctx, current)
+					Expect(err).To(HaveOccurred())
+					envtests.NewStatusErrorMatcher().
+						WithMessageSubstrings(testutil.WebhookErrorPrefix, msg).
+						Validate(err)
+				},
+				Entry("federal to enterprise UBI without enforce-fips", federalImage, false, ubiImage, false,
+					"federal to enterprise edition upgrade requires service.enforce-fips set to true"),
+				Entry("federal to enterprise non-UBI", federalImage, false, ubuntuImage, false,
+					"federal to enterprise edition upgrade requires a UBI image"),
+				Entry("enterprise UBI to non-UBI with enforce-fips", ubiImage, true, ubuntuImage, true,
+					"service.enforce-fips can be true only with a UBI enterprise image"),
+				Entry("enterprise to federal", ubiImage, true, federalImage, true,
+					"enterprise to federal edition upgrade is not supported"),
+			)
+		})
+
 		Context("spec.size", func() {
 			BeforeEach(func() {
 				aeroCluster := testCluster.CreateDummyAerospikeCluster(updateValidationClusterNamespacedName, 3)
