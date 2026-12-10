@@ -17,6 +17,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	asdbv1 "github.com/aerospike/aerospike-kubernetes-operator/v4/api/v1"
+	"github.com/aerospike/aerospike-kubernetes-operator/v4/pkg/configschema"
 	"github.com/aerospike/aerospike-kubernetes-operator/v4/test"
 	testCluster "github.com/aerospike/aerospike-kubernetes-operator/v4/test/cluster"
 	"github.com/aerospike/aerospike-kubernetes-operator/v4/test/envtests"
@@ -760,9 +761,107 @@ var _ = Describe("AerospikeCluster validation", func() {
 					Expect(err).To(HaveOccurred())
 
 					envtests.NewStatusErrorMatcher().
-						WithMessageSubstrings(testutil.WebhookErrorPrefix,
-							"unknown preview feature").
+						WithMessageSubstrings(testutil.WebhookErrorPrefix, "unknown preview feature").
 						Validate(err)
+					Expect(err.Error()).NotTo(ContainSubstring(asdbv1.AllowUnvalidatedVersionsEnvVar))
+				})
+
+				// The operator passes an unknown name through only for a server version it
+				// has no config schema for, and only when it allows unvalidated versions.
+				Context("with a preview feature the operator does not know", func() {
+					// Dev builds of versions the operator has no config schema for: one new
+					// enough for index-checkpoint and one too old for it.
+					const (
+						versionWithoutSchema    = "8.2.99.0-17-gcac8d417d"
+						oldVersionWithoutSchema = "8.1.99.0-17-gcac8d417d"
+					)
+
+					newCluster := func(version string, previewFeatures ...string) *asdbv1.AerospikeCluster {
+						aeroCluster := testCluster.CreateAerospikeClusterPost640(
+							clusterNamespacedName, 1, testutil.GetEnterpriseImage(version),
+						)
+						aeroCluster.Spec.PreviewFeatures = previewFeatures
+
+						return aeroCluster
+					}
+
+					It("names the fallback field and the operator setting on a cluster that falls back", func() {
+						aeroCluster := newCluster(versionWithoutSchema, "nonexistent-feature")
+						aeroCluster.Spec.ValidationPolicy = &asdbv1.ValidationPolicySpec{AllowConfigSchemaFallback: true}
+
+						err := envtests.K8sClient.Create(ctx, aeroCluster)
+						Expect(err).To(HaveOccurred())
+
+						envtests.NewStatusErrorMatcher().
+							WithMessageSubstrings(testutil.WebhookErrorPrefix,
+								"unknown preview feature",
+								configschema.FallbackField,
+								asdbv1.AllowUnvalidatedVersionsEnvVar+"=true").
+							Validate(err)
+					})
+
+					Context("when the operator allows unvalidated server versions", func() {
+						BeforeEach(func() {
+							GinkgoT().Setenv(asdbv1.AllowUnvalidatedVersionsEnvVar, "true")
+							envtests.GlobalWarnings.Reset()
+						})
+
+						It("allows unknown preview feature on a version without a schema, with a warning", func() {
+							aeroCluster := newCluster(versionWithoutSchema, "nonexistent-feature")
+
+							Expect(envtests.WarningK8sClient.Create(ctx, aeroCluster)).To(Succeed())
+							Expect(envtests.GlobalWarnings.Warnings).To(ContainElement(ContainSubstring(
+								`preview feature "nonexistent-feature" is not known to this operator`)))
+						})
+
+						// The fallback wins over running without a schema, for the config and
+						// for the preview names alike.
+						It("rejects the unknown feature on a cluster that uses the config schema fallback", func() {
+							aeroCluster := newCluster(versionWithoutSchema, "nonexistent-feature")
+							aeroCluster.Spec.ValidationPolicy = &asdbv1.ValidationPolicySpec{AllowConfigSchemaFallback: true}
+
+							err := envtests.K8sClient.Create(ctx, aeroCluster)
+							Expect(err).To(HaveOccurred())
+
+							envtests.NewStatusErrorMatcher().
+								WithMessageSubstrings(testutil.WebhookErrorPrefix,
+									"unknown preview feature", configschema.FallbackField).
+								Validate(err)
+						})
+
+						// The operator singles out no name, not even the server's yaml-config,
+						// which it cannot run with: on such a version the user decides.
+						It("allows the server's yaml-config like any other name it does not know", func() {
+							aeroCluster := newCluster(versionWithoutSchema, "yaml-config")
+
+							Expect(envtests.WarningK8sClient.Create(ctx, aeroCluster)).To(Succeed())
+							Expect(envtests.GlobalWarnings.Warnings).To(ContainElement(ContainSubstring(
+								`preview feature "yaml-config" is not known to this operator`)))
+						})
+
+						// For a version the operator has a schema for, the setting changes nothing.
+						It("rejects the name on a version that has a schema", func() {
+							err := envtests.K8sClient.Create(ctx, newCluster("", "nonexistent-feature"))
+							Expect(err).To(HaveOccurred())
+
+							envtests.NewStatusErrorMatcher().
+								WithMessageSubstrings(testutil.WebhookErrorPrefix, "unknown preview feature").
+								Validate(err)
+						})
+
+						It("still checks the server version of a preview feature it knows", func() {
+							err := envtests.K8sClient.Create(ctx, newCluster(
+								oldVersionWithoutSchema, asdbv1.PreviewFeatureIndexCheckpoint, "nonexistent-feature",
+							))
+							Expect(err).To(HaveOccurred())
+
+							envtests.NewStatusErrorMatcher().
+								WithMessageSubstrings(testutil.WebhookErrorPrefix,
+									`preview feature "index-checkpoint" requires server version >= `+
+										testutil.IndexCheckpointServerVersion).
+								Validate(err)
+						})
+					})
 				})
 
 				It("rejects index-checkpoint-path backed by an emptyDir volume", func() {

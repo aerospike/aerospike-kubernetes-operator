@@ -1,0 +1,27 @@
+suite: server versions without a config schema
+
+templates:
+  - templates/aerospike-operator-controller-manager-deployment.yaml
+
+tests:
+  # -- allowUnvalidatedAerospikeVersions --
+  - it: does not allow unvalidated server versions by default
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].env[?(@.name == "ALLOW_UNVALIDATED_AEROSPIKE_VERSIONS")].value
+          value: "false"
+
+  - it: passes allowUnvalidatedAerospikeVersions true to the operator
+    set:
+      allowUnvalidatedAerospikeVersions: true
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].env[?(@.name == "ALLOW_UNVALIDATED_AEROSPIKE_VERSIONS")].value
+          value: "true"
+
+  - it: rejects a non-boolean allowUnvalidatedAerospikeVersions
+    set:
+      allowUnvalidatedAerospikeVersions: 1
+    asserts:
+      - failedTemplate:
+          errorPattern: "at '/allowUnvalidatedAerospikeVersions'"

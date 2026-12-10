@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -166,6 +167,49 @@ type PreviewFeatureInfo struct {
 // becomes an error, so setting GAVersion does not change which flags the operator passes.
 var PreviewFeatureVersions = map[string]PreviewFeatureInfo{
 	PreviewFeatureIndexCheckpoint: {MinVersion: "8.2.0.0", GAVersion: ""},
+}
+
+// AllowUnvalidatedVersionsEnvVar, when true, lets this operator run an Aerospike server
+// version it has no config schema for without validating it. It is meant for development
+// and testing, for example of a server dev build. It changes nothing for a version the
+// operator has a schema for. A cluster that allows the config schema fallback is still
+// validated against the fallback schema when there is one, and nothing below applies to it.
+// Otherwise, for a version the operator has no schema for:
+//   - aerospikeConfig is not checked against a config schema, and every config change is
+//     applied by a rolling restart.
+//   - spec.previewFeatures may carry a name that is not in PreviewFeatureVersions. The
+//     operator passes such a name to the server unchecked.
+const AllowUnvalidatedVersionsEnvVar = "ALLOW_UNVALIDATED_AEROSPIKE_VERSIONS"
+
+// ParseAllowUnvalidatedVersions reads AllowUnvalidatedVersionsEnvVar. Unset or empty means
+// false; any other value must parse as a boolean. The operator calls it at startup and
+// refuses to start on an error.
+func ParseAllowUnvalidatedVersions() (bool, error) {
+	raw := strings.TrimSpace(os.Getenv(AllowUnvalidatedVersionsEnvVar))
+	if raw == "" {
+		return false, nil
+	}
+
+	allow, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("invalid %s value %q: must be true or false", AllowUnvalidatedVersionsEnvVar, raw)
+	}
+
+	return allow, nil
+}
+
+// AllowUnvalidatedVersions reports whether the operator is enabled to run unvalidated versions without
+// config schema. An invalid value of the setting counts as false; the operator does not start with one.
+func AllowUnvalidatedVersions() bool {
+	allow, _ := ParseAllowUnvalidatedVersions()
+
+	return allow
+}
+
+// AllowConfigSchemaFallback reports whether policy lets the operator validate a server version
+// that has no config schema against the nearest lower schema of the same major version.
+func AllowConfigSchemaFallback(policy *ValidationPolicySpec) bool {
+	return policy != nil && policy.AllowConfigSchemaFallback
 }
 
 // GetConfiguredWorkDirectory returns the Aerospike work directory configured in aerospikeConfig.

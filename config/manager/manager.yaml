@@ -80,6 +80,11 @@ spec:
         - name: AEROSPIKE_KUBERNETES_INIT_NAME_TAG
           # this is the name and tag of aerospike-init image
           value: aerospike-kubernetes-init:2.6.0-dev2
+        - name: ALLOW_UNVALIDATED_AEROSPIKE_VERSIONS
+          # development and testing only: run a server version the operator has no config
+          # schema for without validating its aerospikeConfig, and pass its unknown
+          # spec.previewFeatures names to the server unchecked
+          value: "false"
         - name: AKO_LOG_LEVEL
           value: "debug"
         - name: AKO_LOG_ENCODER

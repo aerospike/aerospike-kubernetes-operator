@@ -40,6 +40,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	asdbv1 "github.com/aerospike/aerospike-kubernetes-operator/v4/api/v1"
+	"github.com/aerospike/aerospike-kubernetes-operator/v4/pkg/configschema"
 	"github.com/aerospike/aerospike-kubernetes-operator/v4/pkg/jsonpatch"
 	"github.com/aerospike/aerospike-kubernetes-operator/v4/pkg/utils"
 	"github.com/aerospike/aerospike-kubernetes-operator/v4/pkg/validation"
@@ -251,20 +252,8 @@ func (acv *AerospikeClusterCustomValidator) ValidateUpdate(_ context.Context,
 		return warnings, err
 	}
 
-	outgoingVersion, err := asdbv1.GetImageVersion(oldObject.Spec.Image)
-	if err != nil {
+	if err := validateVersionChange(oldObject, aerospikeCluster); err != nil {
 		return warnings, err
-	}
-
-	incomingVersion, err := asdbv1.GetImageVersion(aerospikeCluster.Spec.Image)
-	if err != nil {
-		return warnings, err
-	}
-
-	if err := asconfig.IsValidUpgrade(
-		outgoingVersion, incomingVersion,
-	); err != nil {
-		return warnings, fmt.Errorf("failed to start upgrade: %v", err)
 	}
 
 	// MultiPodPerHost cannot be updated
@@ -442,6 +431,68 @@ func buildNamespaceMap(aerospikeConfig map[string]interface{}) map[string]map[st
 	return result
 }
 
+// validateVersionChange runs the lib's upgrade check on an update from oldObject to newObject.
+func validateVersionChange(oldObject, newObject *asdbv1.AerospikeCluster) error {
+	outgoingVersion, err := asdbv1.GetImageVersion(oldObject.Spec.Image)
+	if err != nil {
+		return err
+	}
+
+	incomingVersion, err := asdbv1.GetImageVersion(newObject.Spec.Image)
+	if err != nil {
+		return err
+	}
+
+	incoming := configschema.Resolve(incomingVersion, newObject.Spec.ValidationPolicy)
+
+	// The outgoing version may fall back if either the new or the old spec allows it.
+	// The old spec counts because that version was admitted under it, so one update
+	// can move to a version that has a schema and turn the fallback off.
+	outgoingPolicy := newObject.Spec.ValidationPolicy
+	if !asdbv1.AllowConfigSchemaFallback(outgoingPolicy) {
+		outgoingPolicy = oldObject.Spec.ValidationPolicy
+	}
+
+	outgoing := configschema.Resolve(outgoingVersion, outgoingPolicy)
+
+	// The lib's upgrade check needs a config schema for both versions, so it is skipped
+	// when either version runs without one. Otherwise each version is passed as resolved:
+	//   - unchanged, and the lib rejects it as before if it has no schema for it, or
+	//   - as the fallback schema's version.
+	// Passing the fallback's version gives the same result as the real one: a fallback
+	// stays within the major version, and the lib's upgrade-jump rules only concern
+	// versions older than 5.0, which the operator does not support.
+	if outgoing.Skip || incoming.Skip {
+		return nil
+	}
+
+	if err := asconfig.IsValidUpgrade(outgoing.SchemaVersion, incoming.SchemaVersion); err != nil {
+		return fmt.Errorf("failed to start upgrade: %v", err)
+	}
+
+	return nil
+}
+
+// resolveConfigSchema decides how the aerospikeConfig of cluster, which runs the server
+// version, is checked against a config schema, and returns the warning that goes with it.
+func resolveConfigSchema(
+	cluster *asdbv1.AerospikeCluster, version string,
+) (configschema.SchemaResolution, admission.Warnings) {
+	schema := configschema.Resolve(version, cluster.Spec.ValidationPolicy)
+
+	switch {
+	case schema.Skip:
+		return schema, admission.Warnings{fmt.Sprintf(
+			"aerospike server version %s has no config schema; aerospikeConfig is not validated and "+
+				"every config change is applied by a rolling restart, because %s is enabled on the operator",
+			version, asdbv1.AllowUnvalidatedVersionsEnvVar)}
+	case schema.FellBack:
+		return schema, admission.Warnings{configschema.FallbackWarning(version, schema.SchemaVersion)}
+	}
+
+	return schema, nil
+}
+
 func validate(aslog logr.Logger, cluster *asdbv1.AerospikeCluster) (admission.Warnings, error) {
 	aslog.V(1).Info("Validate AerospikeCluster spec", "obj.Spec", cluster.Spec)
 
@@ -469,6 +520,10 @@ func validate(aslog logr.Logger, cluster *asdbv1.AerospikeCluster) (admission.Wa
 		)
 	}
 
+	// Only the config schema check uses schema. Version gates keep using version.
+	schema, schemaWarnings := resolveConfigSchema(cluster, version)
+	warnings = append(warnings, schemaWarnings...)
+
 	err = validateInitVersionGatedFeatures(cluster)
 	if err != nil {
 		return warnings, err
@@ -480,7 +535,7 @@ func validate(aslog logr.Logger, cluster *asdbv1.AerospikeCluster) (admission.Wa
 	}
 
 	// Validate preview features
-	expWarns, err := validatePreviewFeatures(cluster, version)
+	expWarns, err := validatePreviewFeatures(cluster, version, schema)
 	warnings = append(warnings, expWarns...)
 
 	if err != nil {
@@ -488,7 +543,7 @@ func validate(aslog logr.Logger, cluster *asdbv1.AerospikeCluster) (admission.Wa
 	}
 
 	// Validate rackConfig
-	warns, err := validateRackConfig(aslog, cluster, version)
+	warns, err := validateRackConfig(aslog, cluster, version, schema)
 
 	warnings = append(warnings, warns...)
 	if err != nil {
@@ -1344,7 +1399,7 @@ func validateResourceAndLimits(
 }
 
 func validateRackConfig(aslog logr.Logger, cluster *asdbv1.AerospikeCluster,
-	version string) (admission.Warnings, error) {
+	version string, schema configschema.SchemaResolution) (admission.Warnings, error) {
 	var warnings admission.Warnings
 
 	// If EnableRackIDOverride is enabled, only single rack is allowed
@@ -1437,7 +1492,7 @@ func validateRackConfig(aslog logr.Logger, cluster *asdbv1.AerospikeCluster,
 		// Validate common aerospike config schema and fields
 		var configWarns admission.Warnings
 
-		configWarns, err = validateAerospikeConfig(aslog, version,
+		configWarns, err = validateAerospikeConfig(aslog, version, schema,
 			&rack.AerospikeConfig, &rack.Storage, int(cluster.Spec.Size),
 			cluster.Spec.OperatorClientCertSpec,
 		)
@@ -1670,10 +1725,48 @@ func cgroupMemTrackingWarning(version string, conf map[string]interface{}) admis
 	return nil
 }
 
-// validatePreviewFeatures validates spec.previewFeatures: rejects unknown names, checks
-// server version compatibility, cross-checks with aerospikeConfig fields that require opt-in,
-// and warns when a feature has graduated to GA.
-func validatePreviewFeatures(cluster *asdbv1.AerospikeCluster, version string) (admission.Warnings, error) {
+// validateUnknownPreviewFeature handles a spec.previewFeatures name that is not in
+// asdbv1.PreviewFeatureVersions, on a cluster that runs the server version; schema is how
+// that version's config is checked. The name is admitted, with the returned warning, only
+// when the version runs without a config schema. A cluster whose config is validated,
+// against the version's own schema or a fallback one, gets no relaxation, so an unknown
+// name is rejected.
+func validateUnknownPreviewFeature(
+	name, version string, schema configschema.SchemaResolution,
+) (warning string, err error) {
+	if schema.Skip {
+		return fmt.Sprintf(
+			"preview feature %q is not known to this operator; passing it to the server unchecked because "+
+				"server version %s has no config schema and %s is enabled",
+			name, version, asdbv1.AllowUnvalidatedVersionsEnvVar,
+		), nil
+	}
+
+	knownNames := make([]string, 0, len(asdbv1.PreviewFeatureVersions))
+	for k := range asdbv1.PreviewFeatureVersions {
+		knownNames = append(knownNames, k)
+	}
+
+	if schema.FellBack {
+		return "", fmt.Errorf(
+			"unknown preview feature %q; known features: %v. Server version %s is validated against the "+
+				"%s schema by the config schema fallback. To pass a preview feature the operator does not "+
+				"know, turn %s off and set %s=true on the operator",
+			name, knownNames, version, schema.SchemaVersion,
+			configschema.FallbackField, asdbv1.AllowUnvalidatedVersionsEnvVar,
+		)
+	}
+
+	return "", fmt.Errorf("unknown preview feature %q; known features: %v", name, knownNames)
+}
+
+// validatePreviewFeatures validates spec.previewFeatures: rejects unknown names unless the
+// operator runs the version unvalidated, checks server version compatibility, cross-checks
+// with aerospikeConfig fields that require opt-in, and warns when a feature has graduated
+// to GA.
+func validatePreviewFeatures(
+	cluster *asdbv1.AerospikeCluster, version string, schema configschema.SchemaResolution,
+) (admission.Warnings, error) {
 	var warnings admission.Warnings
 
 	enabledSet := sets.New[string](cluster.Spec.PreviewFeatures...)
@@ -1681,15 +1774,14 @@ func validatePreviewFeatures(cluster *asdbv1.AerospikeCluster, version string) (
 	for _, name := range cluster.Spec.PreviewFeatures {
 		info, known := asdbv1.PreviewFeatureVersions[name]
 		if !known {
-			knownNames := make([]string, 0, len(asdbv1.PreviewFeatureVersions))
-			for k := range asdbv1.PreviewFeatureVersions {
-				knownNames = append(knownNames, k)
+			warning, err := validateUnknownPreviewFeature(name, version, schema)
+			if err != nil {
+				return warnings, err
 			}
 
-			return warnings, fmt.Errorf(
-				"unknown preview feature %q; known features: %v",
-				name, knownNames,
-			)
+			warnings = append(warnings, warning)
+
+			continue
 		}
 
 		val, err := lib.CompareVersions(version, info.MinVersion)
@@ -1838,8 +1930,10 @@ func validateAllowUnsafeLua(version string, config map[string]interface{}) error
 	return nil
 }
 
+// validateAerospikeConfig validates a rack's aerospikeConfig. version is the server
+// image version; schema says which config schema validates it, if any.
 func validateAerospikeConfig(
-	aslog logr.Logger, version string, configSpec *asdbv1.AerospikeConfigSpec,
+	aslog logr.Logger, version string, schema configschema.SchemaResolution, configSpec *asdbv1.AerospikeConfigSpec,
 	storage *asdbv1.AerospikeStorageSpec, clSize int,
 	clientCert *asdbv1.AerospikeOperatorClientCertSpec,
 ) (admission.Warnings, error) {
@@ -1849,9 +1943,14 @@ func validateAerospikeConfig(
 		return nil, err
 	}
 
-	// It validates the aerospikeConfig schema and generic aerospikeConfig fields
-	if err := validation.ValidateAerospikeConfig(
-		aslog, version, configSpec.Value, clSize,
+	// It validates the aerospikeConfig schema, unless the version runs without one, and
+	// generic aerospikeConfig fields
+	if schema.Skip {
+		if err := validation.ValidateAerospikeConfigWithoutSchema(configSpec.Value, clSize); err != nil {
+			return nil, err
+		}
+	} else if err := validation.ValidateAerospikeConfig(
+		aslog, schema.SchemaVersion, configSpec.Value, clSize,
 	); err != nil {
 		return nil, err
 	}

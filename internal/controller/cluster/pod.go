@@ -23,6 +23,7 @@ import (
 	as "github.com/aerospike/aerospike-client-go/v8"
 	asdbv1 "github.com/aerospike/aerospike-kubernetes-operator/v4/api/v1"
 	"github.com/aerospike/aerospike-kubernetes-operator/v4/internal/controller/common"
+	"github.com/aerospike/aerospike-kubernetes-operator/v4/pkg/configschema"
 	"github.com/aerospike/aerospike-kubernetes-operator/v4/pkg/jsonpatch"
 	"github.com/aerospike/aerospike-kubernetes-operator/v4/pkg/utils"
 	lib "github.com/aerospike/aerospike-management-lib"
@@ -117,14 +118,7 @@ func (r *SingleClusterReconciler) getRollingRestartTypeMap(
 
 		podStatus := r.aeroCluster.Status.Pods[pods[idx].Name]
 		if podStatus.AerospikeConfigHash != requiredConfHash {
-			serverContainer := getContainer(pods[idx].Spec.Containers, asdbv1.AerospikeServerContainerName)
-
-			version, err := asdbv1.GetImageVersion(serverContainer.Image)
-			if err != nil {
-				return nil, nil, err
-			}
-
-			specToStatusDiffs, err := getConfDiff(r.Log, rackState.Rack.AerospikeConfig.Value, pods[idx].Annotations, version)
+			specToStatusDiffs, schemaVersion, err := r.configDiff(rackState, pods[idx])
 			if err != nil {
 				return nil, nil, err
 			}
@@ -159,7 +153,7 @@ func (r *SingleClusterReconciler) getRollingRestartTypeMap(
 				// Continue with dynamic config update in case of Failed DynamicConfigUpdateStatus
 				if asdbv1.GetBool(r.aeroCluster.Spec.EnableDynamicConfigUpdate) &&
 					podStatus.DynamicConfigUpdateStatus != asdbv1.PartiallyFailed &&
-					isAllDynamicConfig(r.Log, specToStatusDiffs, version) {
+					isAllDynamicConfig(r.Log, specToStatusDiffs, schemaVersion) {
 					dynamicConfDiffPerPod[pods[idx].Name] = specToStatusDiffs
 				}
 			}
@@ -1767,6 +1761,59 @@ func (r *SingleClusterReconciler) getConfigMap(ctx context.Context, rackIdentifi
 	}
 
 	return confMap, nil
+}
+
+// configDiff compares the rack's aerospikeConfig in the spec with the config last applied
+// to the pod. It returns the parameters that differ and the version of the config schema
+// used to compare them. A pod whose server version runs without a schema gets no diff and
+// no schema version, so any config change on it is applied by a restart.
+func (r *SingleClusterReconciler) configDiff(rackState *RackState, pod *corev1.Pod) (
+	specToStatusDiffs asconfig.DynamicConfigMap, schemaVersion string, err error,
+) {
+	serverContainer := getContainer(pod.Spec.Containers, asdbv1.AerospikeServerContainerName)
+
+	version, err := asdbv1.GetImageVersion(serverContainer.Image)
+	if err != nil {
+		return nil, "", err
+	}
+
+	schemaVersion, skip := r.configSchemaVersion(version)
+	if skip {
+		return nil, "", nil
+	}
+
+	specToStatusDiffs, err = getConfDiff(r.Log, rackState.Rack.AerospikeConfig.Value, pod.Annotations, schemaVersion)
+	if err != nil {
+		return nil, "", err
+	}
+
+	return specToStatusDiffs, schemaVersion, nil
+}
+
+// configSchemaVersion returns the version whose config schema drives the config diff
+// and the dynamic-update check for a pod running the given server version. It matches
+// what the webhook validated against, and records a warning event in two cases:
+//   - On a fallback, which the cluster's validation policy has to allow, since defaults
+//     and dynamic flags then come from a lower version's schema.
+//   - When the version runs without a schema, which the operator has to allow. skip is
+//     then true and there is no schema version.
+//
+// When the version has no schema and neither applies, it returns version unchanged, and
+// the diff falls back to a rolling restart as before.
+func (r *SingleClusterReconciler) configSchemaVersion(version string) (schemaVersion string, skip bool) {
+	schema := configschema.Resolve(version, r.aeroCluster.Spec.ValidationPolicy)
+
+	switch {
+	case schema.Skip:
+		r.Recorder.Eventf(r.aeroCluster, corev1.EventTypeWarning, "ConfigSchemaSkipped",
+			"Server version %s has no config schema; applying config changes by a restart", version)
+	case schema.FellBack:
+		r.Recorder.Eventf(r.aeroCluster, corev1.EventTypeWarning, "ConfigSchemaFallback",
+			"Server version %s has no config schema; computing config changes with the %s schema",
+			version, schema.SchemaVersion)
+	}
+
+	return schema.SchemaVersion, schema.Skip
 }
 
 // isAllDynamicConfig checks if all the configuration changes can be applied dynamically

@@ -79,6 +79,8 @@ spec:
           value: {{ .Values.aerospikeKubernetesInitRegistryNamespace | quote }}
         - name: AEROSPIKE_KUBERNETES_INIT_NAME_TAG
           value: {{ .Values.aerospikeKubernetesInitNameTag | quote }}
+        - name: ALLOW_UNVALIDATED_AEROSPIKE_VERSIONS
+          value: {{ .Values.allowUnvalidatedAerospikeVersions | quote }}
         {{- if .Values.extraEnv }}
         {{- range $key, $value := .Values.extraEnv }}
         - name: "{{ $key }}"

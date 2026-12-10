@@ -29,6 +29,16 @@ func ValidateAerospikeConfig(
 		return fmt.Errorf("aerospikeConfig not valid: %v", err)
 	}
 
+	return ValidateAerospikeConfigWithoutSchema(config, clSize)
+}
+
+// ValidateAerospikeConfigWithoutSchema validates the aerospikeConfig except for the schema.
+// It validates the service, network, logging and namespace configurations.
+func ValidateAerospikeConfigWithoutSchema(config map[string]interface{}, clSize int) error {
+	if config == nil {
+		return fmt.Errorf("aerospikeConfig cannot be empty")
+	}
+
 	// service conf
 	serviceConf, ok := config[asdbv1.ConfKeyService].(map[string]interface{})
 	if !ok {
