@@ -213,11 +213,16 @@ var _ = Describe("Config schema fallback and skip webhook validation", func() {
 						"aerospikeConfig not valid", devParameter)
 				})
 
+				// The replication factor rule is the operator's own and needs no schema.
 				It("still applies the operator's own config rules", func() {
 					aeroCluster := newCluster(devBuild)
-					serviceConfig(aeroCluster)["advertise-ipv6"] = true
+					namespaces := aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyNamespace].([]interface{})
+					namespace := namespaces[0].(map[string]interface{})
+					namespace[asdbv1.ConfKeyStrongConsistency] = true
+					namespace[asdbv1.ConfKeyReplicationFactor] = 3
 
-					expectRejected(create(aeroCluster), "advertise-ipv6 is not supported")
+					expectRejected(create(aeroCluster),
+						"strong-consistency namespace replication-factor 3 cannot be more than cluster size 1")
 				})
 
 				It("validates against the fallback schema when the cluster allows the fallback", func() {
