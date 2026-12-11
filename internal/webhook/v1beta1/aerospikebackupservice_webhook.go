@@ -192,7 +192,8 @@ func validateBackupServiceConfig(
 		}
 
 		if val < 0 {
-			return fmt.Errorf("service.backup.backup-mode needs backup service %s or later, image has %s",
+			return fmt.Errorf("service.backup.backup-mode needs backup service %s or later, image has %s; "+
+				"use a newer image or remove the field",
 				asdbv1beta1.BackupSvcServerModeMinVersion, version)
 		}
 	}

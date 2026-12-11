@@ -1,7 +1,7 @@
 # Backup on a backup service in server mode, see aerospikebackupservice_server_mode.yaml.
 #
-# The server runs one backup at a time per cluster. A routine that starts while another backup of the same
-# cluster is running is skipped, and runs again at its next scheduled time.
+# ABS skips a backup only while the same routine still has one running; the skipped backup is not queued and
+# runs at its next scheduled time. Routines on the same cluster do not block each other.
 apiVersion: asdb.aerospike.com/v1beta1
 kind: AerospikeBackup
 metadata:
@@ -27,7 +27,7 @@ spec:
         backup-policy: test-policy
         interval-cron: "@daily"
         incr-interval-cron: "@hourly"
-        # The namespaces are backed up one after another.
+        # One server job runs per namespace, all at once.
         namespaces: ["test"]
         source-cluster: aerospike-aerospikebackup-server-mode-test-cluster
         # Only S3 storage. node-list, rack-list and partition-list are rejected in server mode.

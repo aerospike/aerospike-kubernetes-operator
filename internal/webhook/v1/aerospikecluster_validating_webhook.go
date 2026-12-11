@@ -1719,7 +1719,6 @@ func isPreviewFeatureGA(name, version string) (bool, error) {
 // server version compatibility, rejects a feature that has graduated to GA, and cross-checks
 // with aerospikeConfig fields that require opt-in.
 func validatePreviewFeatures(cluster *asdbv1.AerospikeCluster, version string) error {
-	enabledSet := sets.New[string](cluster.Spec.PreviewFeatures...)
 	knownNames := slices.Sorted(maps.Keys(asdbv1.PreviewFeatureVersions))
 
 	for _, name := range cluster.Spec.PreviewFeatures {
@@ -1767,7 +1766,11 @@ func validatePreviewFeatures(cluster *asdbv1.AerospikeCluster, version string) e
 		return err
 	}
 
-	if !checkpointGA && !enabledSet.Has(asdbv1.PreviewFeatureIndexCheckpoint) {
+	checkpointEnabled := asdbv1.IsPreviewFeatureEnabled(
+		cluster.Spec.PreviewFeatures, asdbv1.PreviewFeatureIndexCheckpoint,
+	)
+
+	if !checkpointGA && !checkpointEnabled {
 		for idx := range cluster.Spec.RackConfig.Racks {
 			rack := &cluster.Spec.RackConfig.Racks[idx]
 

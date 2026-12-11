@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -168,6 +169,11 @@ type PreviewFeatureInfo struct {
 var PreviewFeatureVersions = map[string]PreviewFeatureInfo{
 	PreviewFeatureIndexCheckpoint: {MinVersion: "8.2.0.0", GAVersion: "8.2.1.0"},
 	PreviewFeatureBackupRestore:   {MinVersion: "8.2.1.0", GAVersion: ""},
+}
+
+// IsPreviewFeatureEnabled reports whether name is listed in previewFeatures.
+func IsPreviewFeatureEnabled(previewFeatures []string, name string) bool {
+	return slices.Contains(previewFeatures, name)
 }
 
 // GetConfiguredWorkDirectory returns the Aerospike work directory configured in aerospikeConfig.
