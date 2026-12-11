@@ -92,7 +92,7 @@ jobs:
       focus: ${{ steps.tests.outputs.focus }}                    # Ginkgo focus for cluster-test
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@351661ca32ac09a36dc5ee2d536e3128f2a3c8ed # v2.22.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
 
@@ -191,7 +191,7 @@ jobs:
           echo "tag=$tag" | tee -a "$GITHUB_OUTPUT"
 
       - name: Set up JFrog CLI
-        uses: step-security/setup-jfrog-cli@9d5fe0e81fc593a6c0c39bf83ad9a7b45587eed0 # v5.3.1
+        uses: step-security/setup-jfrog-cli@453e4a43a6e023dbc5733d425c652429c529bcd4 # v5.3.5
         with:
           oidc-provider-name: gh-aerospike
           oidc-audience: aerospike
