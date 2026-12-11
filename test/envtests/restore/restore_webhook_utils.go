@@ -64,6 +64,17 @@ func minimalTimestampRestoreConfigMap() map[string]interface{} {
 	}
 }
 
+// serverModeRestoreConfigMap returns a Full restore config for a backup-mode server backup service: it reads a
+// server backup from S3 storage, with the given policy.
+func serverModeRestoreConfigMap(policy map[string]interface{}) map[string]interface{} {
+	config := minimalRestoreConfigMap()
+	config["policy"] = policy
+	config["source"] = map[string]interface{}{"s3-storage": backupconfig.S3StorageConfig()}
+	config["backup-data-path"] = "test-routine/261028T121316-jtal"
+
+	return config
+}
+
 func restoreConfigBytes(restoreType asdbv1beta1.RestoreType) []byte {
 	switch restoreType {
 	case asdbv1beta1.Full, asdbv1beta1.Incremental:

@@ -15,6 +15,8 @@ const (
 	BaseFederalImage    = "aerospike/aerospike-server-federal"
 	LatestServerVersion = "8.2.0.0"
 	Pre810ServerVersion = "8.0.0.0"
+	// BackupRestoreServerVersion is the first Aerospike server version with the backup-restore preview feature.
+	BackupRestoreServerVersion = "8.2.1.0"
 	// CgroupMemTrackingServerVersion is the minimum Aerospike server version that requires
 	// aerospikeConfig.service.cgroup-mem-tracking to be set to true.
 	CgroupMemTrackingServerVersion = "8.1.2.0"
@@ -37,6 +39,7 @@ const (
 	BackupServiceCRDSchemaErrorPrefix = "AerospikeBackupService.asdb.aerospike.com"
 	BackupServiceWebhookErrorPrefix   = "vaerospikebackupservice.kb.io"
 	RestoreCRDSchemaErrorPrefix       = "AerospikeRestore.asdb.aerospike.com"
+	RestoreWebhookErrorPrefix         = "vaerospikerestore.kb.io"
 )
 
 var (

@@ -827,7 +827,9 @@ func (r *SingleClusterReconciler) updateSTSPVStorage(
 
 	for idx := range volumes {
 		volume := &volumes[idx]
-		initContainerAttachments, containerAttachments := getFinalVolumeAttachmentsForVolume(volume, workDir)
+		initContainerAttachments, containerAttachments := getFinalVolumeAttachmentsForVolume(
+			volume, workDir, r.aeroCluster.Spec.PreviewFeatures,
+		)
 
 		switch volume.Source.PersistentVolume.VolumeMode {
 		case corev1.PersistentVolumeBlock:
@@ -897,7 +899,9 @@ func (r *SingleClusterReconciler) updateSTSNonPVStorage(
 
 	for idx := range volumes {
 		volume := &volumes[idx]
-		initContainerAttachments, containerAttachments := getFinalVolumeAttachmentsForVolume(volume, workDir)
+		initContainerAttachments, containerAttachments := getFinalVolumeAttachmentsForVolume(
+			volume, workDir, r.aeroCluster.Spec.PreviewFeatures,
+		)
 
 		r.Log.V(1).Info(
 			"Added volume mount in StatefulSet Pod containers for volume",
@@ -1615,7 +1619,7 @@ func createVolumeForVolumeAttachment(volume *asdbv1.VolumeSpec) corev1.Volume {
 }
 
 // Add dummy volumeAttachment for aerospike, init container
-func getFinalVolumeAttachmentsForVolume(volume *asdbv1.VolumeSpec, workDirPath string) (
+func getFinalVolumeAttachmentsForVolume(volume *asdbv1.VolumeSpec, workDirPath string, previewFeatures []string) (
 	initContainerAttachments,
 	containerAttachments []asdbv1.VolumeAttachment,
 ) {
@@ -1637,10 +1641,10 @@ func getFinalVolumeAttachmentsForVolume(volume *asdbv1.VolumeSpec, workDirPath s
 
 	if volume.Aerospike != nil {
 		// Special handling for workdir mount in aerospike server container for FIPS compliance.
-		// workdir has sub directories (smd, usr) that need to be mounted separately.
+		// workdir has sub directories (smd, usr, restore) that need to be mounted separately.
 		if volume.Aerospike.Path == workDirPath {
 			containerAttachments = append(containerAttachments,
-				getWorkDirSubPathVolumeMounts(volume.Aerospike.Path)...)
+				getWorkDirSubPathVolumeMounts(volume.Aerospike.Path, previewFeatures)...)
 		} else {
 			containerAttachment := asdbv1.VolumeAttachment{
 				ContainerName: asdbv1.AerospikeServerContainerName,

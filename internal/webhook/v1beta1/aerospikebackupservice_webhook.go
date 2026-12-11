@@ -184,6 +184,20 @@ func validateBackupServiceConfig(
 		}
 	}
 
+	// An older backup service does not know service.backup.backup-mode, even set to the default scan.
+	if config.ServiceConfig.Backup != nil && config.ServiceConfig.Backup.BackupMode != "" {
+		val, err := lib.CompareVersions(version, asdbv1beta1.BackupSvcServerModeMinVersion)
+		if err != nil {
+			return fmt.Errorf("check backup service image version: %w", err)
+		}
+
+		if val < 0 {
+			return fmt.Errorf("service.backup.backup-mode needs backup service %s or later, image has %s; "+
+				"use a newer image or remove the field",
+				asdbv1beta1.BackupSvcServerModeMinVersion, version)
+		}
+	}
+
 	if len(config.BackupRoutines) != 0 {
 		return fmt.Errorf("backup-routines field cannot be specified in backup service config")
 	}

@@ -197,7 +197,7 @@ func TestGetFinalVolumeAttachmentsForVolume(t *testing.T) {
 			},
 		}
 
-		initAttachments, _ := getFinalVolumeAttachmentsForVolume(vol, workDir)
+		initAttachments, _ := getFinalVolumeAttachmentsForVolume(vol, workDir, nil)
 
 		assert.True(t, hasInitContainerAutoMount(initAttachments),
 			"PV block volume must be auto-mounted in the init container for wiping")
@@ -213,7 +213,7 @@ func TestGetFinalVolumeAttachmentsForVolume(t *testing.T) {
 			},
 		}
 
-		initAttachments, _ := getFinalVolumeAttachmentsForVolume(vol, workDir)
+		initAttachments, _ := getFinalVolumeAttachmentsForVolume(vol, workDir, nil)
 
 		assert.True(t, hasInitContainerAutoMount(initAttachments),
 			"PV filesystem volume must be auto-mounted in the init container for initialization")
@@ -230,7 +230,7 @@ func TestGetFinalVolumeAttachmentsForVolume(t *testing.T) {
 			},
 		}
 
-		initAttachments, _ := getFinalVolumeAttachmentsForVolume(vol, workDir)
+		initAttachments, _ := getFinalVolumeAttachmentsForVolume(vol, workDir, nil)
 
 		assert.True(t, hasInitContainerAutoMount(initAttachments),
 			"non-PV volume used by Aerospike must be auto-mounted so the init container can set up the workdir")
@@ -246,7 +246,7 @@ func TestGetFinalVolumeAttachmentsForVolume(t *testing.T) {
 			},
 		}
 
-		initAttachments, _ := getFinalVolumeAttachmentsForVolume(vol, workDir)
+		initAttachments, _ := getFinalVolumeAttachmentsForVolume(vol, workDir, nil)
 
 		assert.False(t, hasInitContainerAutoMount(initAttachments),
 			"ConfigMap volume not used by Aerospike must not be auto-mounted in the init container")
@@ -260,7 +260,7 @@ func TestGetFinalVolumeAttachmentsForVolume(t *testing.T) {
 			},
 		}
 
-		initAttachments, _ := getFinalVolumeAttachmentsForVolume(vol, workDir)
+		initAttachments, _ := getFinalVolumeAttachmentsForVolume(vol, workDir, nil)
 
 		assert.False(t, hasInitContainerAutoMount(initAttachments),
 			"Secret volume not used by Aerospike must not be auto-mounted in the init container")
@@ -272,7 +272,7 @@ func TestGetFinalVolumeAttachmentsForVolume(t *testing.T) {
 			Source: asdbv1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
 		}
 
-		initAttachments, _ := getFinalVolumeAttachmentsForVolume(vol, workDir)
+		initAttachments, _ := getFinalVolumeAttachmentsForVolume(vol, workDir, nil)
 
 		assert.False(t, hasInitContainerAutoMount(initAttachments),
 			"EmptyDir volume not used by Aerospike must not be auto-mounted in the init container")
@@ -289,7 +289,7 @@ func TestGetFinalVolumeAttachmentsForVolume(t *testing.T) {
 			},
 		}
 
-		initAttachments, _ := getFinalVolumeAttachmentsForVolume(vol, workDir)
+		initAttachments, _ := getFinalVolumeAttachmentsForVolume(vol, workDir, nil)
 
 		// The aerospike-init auto-mount must be absent, but the explicit user entry must be present.
 		assert.False(t, hasInitContainerAutoMount(initAttachments),
@@ -319,7 +319,7 @@ func TestGetFinalVolumeAttachmentsForVolume(t *testing.T) {
 			},
 		}
 
-		initAttachments, _ := getFinalVolumeAttachmentsForVolume(vol, workDir)
+		initAttachments, _ := getFinalVolumeAttachmentsForVolume(vol, workDir, nil)
 
 		for _, a := range initAttachments {
 			if a.ContainerName == asdbv1.AerospikeInitContainerName {
@@ -331,6 +331,39 @@ func TestGetFinalVolumeAttachmentsForVolume(t *testing.T) {
 		}
 
 		t.Fatal("aerospike-init auto-mount attachment not found")
+	})
+
+	t.Run("work-directory volume mounts the restore sub-path only with the backup-restore preview", func(t *testing.T) {
+		vol := &asdbv1.VolumeSpec{
+			Name:      "workdir",
+			Source:    asdbv1.VolumeSource{PersistentVolume: &asdbv1.PersistentVolumeSpec{}},
+			Aerospike: &asdbv1.AerospikeServerVolumeAttachment{Path: workDir},
+		}
+
+		for _, tc := range []struct {
+			previewFeatures []string
+			wantSubPaths    []string
+		}{
+			{
+				previewFeatures: []string{asdbv1.PreviewFeatureIndexCheckpoint},
+				wantSubPaths:    []string{asdbv1.WorkDirSubPathSmd, asdbv1.WorkDirSubPathUsr},
+			},
+			{
+				previewFeatures: []string{asdbv1.PreviewFeatureIndexCheckpoint, asdbv1.PreviewFeatureBackupRestore},
+				wantSubPaths: []string{
+					asdbv1.WorkDirSubPathSmd, asdbv1.WorkDirSubPathUsr, asdbv1.WorkDirSubPathRestore,
+				},
+			},
+		} {
+			_, containerAttachments := getFinalVolumeAttachmentsForVolume(vol, workDir, tc.previewFeatures)
+
+			subPaths := make([]string, 0, len(containerAttachments))
+			for _, a := range containerAttachments {
+				subPaths = append(subPaths, a.SubPath)
+			}
+
+			assert.Equal(t, tc.wantSubPaths, subPaths, "previewFeatures %v", tc.previewFeatures)
+		}
 	})
 }
 
@@ -349,6 +382,12 @@ func TestPreviewFeaturesArgs(t *testing.T) {
 			name:     "single feature",
 			features: []string{asdbv1.PreviewFeatureIndexCheckpoint},
 			want:     []string{"--preview", asdbv1.PreviewFeatureIndexCheckpoint},
+		},
+		{
+			name:     "two known features are comma joined, sorted",
+			features: []string{asdbv1.PreviewFeatureIndexCheckpoint, asdbv1.PreviewFeatureBackupRestore},
+			want: []string{"--preview",
+				asdbv1.PreviewFeatureBackupRestore + "," + asdbv1.PreviewFeatureIndexCheckpoint},
 		},
 		{
 			name:     "multiple features are comma joined, sorted",

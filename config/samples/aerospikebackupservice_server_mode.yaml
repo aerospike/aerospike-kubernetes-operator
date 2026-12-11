@@ -1,0 +1,45 @@
+# Backup service in server mode: the Aerospike server writes the backups to S3 itself, and the backup service
+# only starts and follows the server's backup and restore jobs.
+#
+# Requirements:
+# - The AerospikeCluster is started with the preview feature, spec.previewFeatures: ["backup-restore"].
+# - Every Aerospike pod has its own access to the S3 bucket. The backup service passes no credentials to the server.
+# - The backup service can list, read and delete objects in the bucket: it lists and reads the backups, and deletes
+#   them when a retention policy is set.
+# - Routines and restores use S3 storage only.
+apiVersion: asdb.aerospike.com/v1beta1
+kind: AerospikeBackupService
+metadata:
+  name: aerospikebackupservice-server-mode
+  namespace: aerospike
+spec:
+  image: aerospike/aerospike-backup-service:3.8.0
+  config:
+    service:
+      http:
+        port: 8081
+      backup:
+        # Applies to the whole backup service. Changing it restarts the backup service pod.
+        backup-mode: server
+    backup-policies:
+      # Options that only the scan mode has, such as compact, compression, encryption, bandwidth, file-limit
+      # and retry-policy, are rejected in server mode.
+      test-policy:
+        parallel: 3
+    storage:
+      s3Storage:
+        s3-storage:
+          bucket: aerospike-kubernetes-operator-test
+          path: backups
+          s3-region: us-east-1
+          s3-profile: default
+
+  secrets:
+    - secretName: aws-secret
+      volumeMount:
+        name: aws-secret
+        mountPath: /home/absuser/.aws/credentials
+        subPath: credentials
+
+  service:
+    type: LoadBalancer

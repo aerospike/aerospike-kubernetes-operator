@@ -1,0 +1,65 @@
+# Restore on a backup service in server mode, see aerospikebackupservice_server_mode.yaml.
+#
+# policy.mode is required:
+# - strict: the server closes the namespace to clients, clears it and loads it from the backup. The namespace ends
+#   up with exactly the backed-up data.
+# - fuzzy: the server writes the backed-up records into the live namespace. Clients keep using it, and records that
+#   are not in the backup stay.
+#
+# A server backup is named <routine>/<server job id>. The restore goes into the namespace the backup was taken
+# from; policy.namespace is rejected.
+apiVersion: asdb.aerospike.com/v1beta1
+kind: AerospikeRestore
+metadata:
+  name: aerospikerestore-server-mode
+  namespace: aerospike
+spec:
+  backupService:
+    name: aerospikebackupservice-server-mode
+    namespace: aerospike
+  type: Full
+  config:
+    destination:
+      label: destinationCluster
+      credentials:
+        password: admin123
+        user: admin
+      seed-nodes:
+        - host-name: aerocluster.aerospike.svc.cluster.local
+          port: 3000
+    policy:
+      mode: strict
+      parallel: 3
+    source:
+      s3-storage:
+        bucket: aerospike-kubernetes-operator-test
+        path: backups
+        s3-region: us-east-1
+        s3-profile: default
+    backup-data-path: aerospike-aerospikebackup-server-mode-test-routine/261028T121316-jtal
+---
+# Timestamp restore: the full backup and its incrementals are restored by one server job per namespace.
+# apiVersion: asdb.aerospike.com/v1beta1
+# kind: AerospikeRestore
+# metadata:
+#   name: aerospikerestore-server-mode-timestamp
+#   namespace: aerospike
+# spec:
+#   backupService:
+#     name: aerospikebackupservice-server-mode
+#     namespace: aerospike
+#   type: Timestamp
+#   config:
+#     destination:
+#       label: destinationCluster
+#       credentials:
+#         password: admin123
+#         user: admin
+#       seed-nodes:
+#         - host-name: aerocluster.aerospike.svc.cluster.local
+#           port: 3000
+#     policy:
+#       mode: fuzzy
+#       parallel: 3
+#     routine: aerospike-aerospikebackup-server-mode-test-routine
+#     time: 1733506015827

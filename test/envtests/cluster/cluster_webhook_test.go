@@ -676,6 +676,36 @@ var _ = Describe("AerospikeCluster validation", func() {
 			})
 		})
 
+		Context("spec.previewFeatures (backup-restore)", func() {
+			Context("positive", func() {
+				It("accepts backup-restore", func() {
+					aeroCluster := testCluster.CreateAerospikeClusterPost640(
+						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.BackupRestoreServerVersion),
+					)
+					aeroCluster.Spec.PreviewFeatures = []string{asdbv1.PreviewFeatureBackupRestore}
+
+					Expect(envtests.K8sClient.Create(ctx, aeroCluster)).To(Succeed())
+				})
+			})
+
+			Context("negative", func() {
+				It("rejects backup-restore with a server version that does not have it", func() {
+					aeroCluster := testCluster.CreateAerospikeClusterPost640(
+						clusterNamespacedName, 1, testutil.LatestEnterpriseImage,
+					)
+					aeroCluster.Spec.PreviewFeatures = []string{asdbv1.PreviewFeatureBackupRestore}
+
+					err := envtests.K8sClient.Create(ctx, aeroCluster)
+					Expect(err).To(HaveOccurred())
+
+					envtests.NewStatusErrorMatcher().
+						WithMessageSubstrings(testutil.WebhookErrorPrefix,
+							"preview feature", "requires server version").
+						Validate(err)
+				})
+			})
+		})
+
 		Context("spec.aerospikeConfig (index-checkpoint)", func() {
 			Context("negative", func() {
 				It("rejects index-checkpoint-path with server version < "+testutil.IndexCheckpointPreviewServerVersion, func() {

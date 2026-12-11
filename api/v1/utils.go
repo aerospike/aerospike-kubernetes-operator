@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -41,8 +42,9 @@ const (
 	RequeueIntervalSeconds10           = 10
 	RequeueIntervalSeconds60           = 60
 
-	WorkDirSubPathSmd = "smd"
-	WorkDirSubPathUsr = "usr"
+	WorkDirSubPathSmd     = "smd"
+	WorkDirSubPathUsr     = "usr"
+	WorkDirSubPathRestore = "restore"
 )
 
 const (
@@ -150,6 +152,7 @@ const (
 // Preview feature names recognized by the server's --preview flag.
 const (
 	PreviewFeatureIndexCheckpoint = "index-checkpoint"
+	PreviewFeatureBackupRestore   = "backup-restore"
 )
 
 // PreviewFeatureInfo describes the server version range for a preview feature.
@@ -165,6 +168,12 @@ type PreviewFeatureInfo struct {
 // the feature used to gate needs no opt-in.
 var PreviewFeatureVersions = map[string]PreviewFeatureInfo{
 	PreviewFeatureIndexCheckpoint: {MinVersion: "8.2.0.0", GAVersion: "8.2.1.0"},
+	PreviewFeatureBackupRestore:   {MinVersion: "8.2.1.0", GAVersion: ""},
+}
+
+// IsPreviewFeatureEnabled reports whether name is listed in previewFeatures.
+func IsPreviewFeatureEnabled(previewFeatures []string, name string) bool {
+	return slices.Contains(previewFeatures, name)
 }
 
 // GetConfiguredWorkDirectory returns the Aerospike work directory configured in aerospikeConfig.

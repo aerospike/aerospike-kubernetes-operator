@@ -21,8 +21,19 @@ func CreateStubBackupService(
 	absNsNm types.NamespacedName,
 	configMapConfig map[string]interface{},
 ) error {
-	baseConfig := BackupServiceBaseConfig()
+	return CreateStubBackupServiceWithSpec(ctx, cl, absNsNm, BackupServiceImage, BackupServiceBaseConfig(),
+		configMapConfig)
+}
 
+// CreateStubBackupServiceWithSpec is CreateStubBackupService with the given image and spec config, such as the
+// server-mode ones.
+func CreateStubBackupServiceWithSpec(
+	ctx context.Context,
+	cl client.Client,
+	absNsNm types.NamespacedName,
+	image string,
+	baseConfig, configMapConfig map[string]interface{},
+) error {
 	baseConfigBytes, err := MarshalConfig(baseConfig)
 	if err != nil {
 		return err
@@ -44,7 +55,7 @@ func CreateStubBackupService(
 			Namespace: absNsNm.Namespace,
 		},
 		Spec: asdbv1beta1.AerospikeBackupServiceSpec{
-			Image: BackupServiceImage,
+			Image: image,
 			Config: runtime.RawExtension{
 				Raw: baseConfigBytes,
 			},
