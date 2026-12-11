@@ -1199,6 +1199,12 @@ func validateRackRevisionChange(oldObj, newObj *asdbv1.AerospikeCluster) error {
 		return nil
 	}
 
+	// Scale-up-first keeps the live count at or above spec.size. The checks below
+	// assume a batch of pods leaves before any new pod exists.
+	if newObj.Spec.RackConfig.RevisionUpdateStrategy.IsScaleUpFirst() {
+		return nil
+	}
+
 	// AP and SC: replacing the only node takes the cluster down.
 	if newObj.Spec.Size == 1 {
 		return fmt.Errorf("%s: spec.size is 1, so the only node would go down", notAllowed)

@@ -639,6 +639,25 @@ type SchedulingPolicy struct { //nolint:govet // for readability
 	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
 }
 
+// RevisionUpdateStrategy is how a rack revision change replaces pods.
+// +kubebuilder:validation:Enum=ScaleDownFirst;ScaleUpFirst
+type RevisionUpdateStrategy string
+
+const (
+	// RevisionUpdateScaleDownFirst removes a batch of old-revision pods before adding
+	// new-revision pods. One rack at a time. This is the default.
+	RevisionUpdateScaleDownFirst RevisionUpdateStrategy = "ScaleDownFirst"
+
+	// RevisionUpdateScaleUpFirst adds a batch of new-revision pods, waits for them to be
+	// ready, then removes that many old-revision pods. One rack at a time.
+	RevisionUpdateScaleUpFirst RevisionUpdateStrategy = "ScaleUpFirst"
+)
+
+// IsScaleUpFirst reports whether a revision change adds new pods before removing old ones.
+func (s RevisionUpdateStrategy) IsScaleUpFirst() bool {
+	return s == RevisionUpdateScaleUpFirst
+}
+
 // RackConfig specifies all racks and related policies
 type RackConfig struct { //nolint:govet // for readability
 	// List of Aerospike namespaces for which rack feature will be enabled
@@ -664,6 +683,19 @@ type RackConfig struct { //nolint:govet // for readability
 	// Disabled by default (nil / false).
 	// +optional
 	EnableParallelScaleDownAcrossRacks *bool `json:"enableParallelScaleDownAcrossRacks,omitempty"`
+
+	// RevisionUpdateStrategy is how a rack revision change replaces pods.
+	// ScaleDownFirst (default): one rack at a time; a batch of old-revision pods is removed
+	// before new-revision pods are added, so the rack dips below its target size.
+	// ScaleUpFirst: one rack at a time; each wave adds rollingUpdateBatchSize new-revision
+	// pods and, once they are ready, removes that many old-revision pods. The rack never goes
+	// below its target size. It needs spare CPU, memory, and volumes for the extra pods.
+	// For every strategy, an unset rollingUpdateBatchSize means one pod per rack per wave.
+	// rollingUpdateBatchSize can be set only with two or more racks and replication-factor
+	// above 1, so on other clusters every wave is one pod.
+	// None of the strategies checks the 256-node Aerospike cluster limit.
+	// +optional
+	RevisionUpdateStrategy RevisionUpdateStrategy `json:"revisionUpdateStrategy,omitempty"`
 
 	// MaxIgnorablePods is the maximum number/percentage of pending/failed pods in a rack that are ignored while
 	// assessing cluster stability. Pods identified using this value are not considered part of the cluster.

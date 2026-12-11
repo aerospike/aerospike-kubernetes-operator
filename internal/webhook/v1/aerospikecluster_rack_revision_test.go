@@ -761,3 +761,58 @@ func TestHasRackRevisionChange(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateRackRevisionChangeSkippedWhenScaleUpFirst(t *testing.T) {
+	two := intstr.FromInt32(2)
+
+	// Each case is rejected by exactly one ScaleDownFirst rule. ScaleUpFirst adds new pods
+	// before any old pod leaves, so it skips all of them.
+	tests := []struct {
+		name       string
+		wantErr    string
+		batch      *intstr.IntOrString
+		revisions  []string
+		namespaces []interface{}
+		size       int32
+	}{
+		{
+			name:      "size 1",
+			size:      1,
+			revisions: []string{"v1"},
+			wantErr:   "spec.size is 1",
+		},
+		{
+			name:       "AP replication-factor 1",
+			size:       4,
+			revisions:  []string{"v1", "v1"},
+			namespaces: []interface{}{nsConfig("test", 1, false)},
+			wantErr:    "replication-factor 1",
+		},
+		{
+			name:       "SC batch leaves no roster majority",
+			size:       4,
+			revisions:  []string{"v1", "v1"},
+			batch:      &two,
+			namespaces: []interface{}{nsConfig("test", 2, true)},
+			wantErr:    "not a majority",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			changed := append([]string{"v2"}, tt.revisions[1:]...)
+			oldObj := rackRevisionCluster(tt.size, tt.revisions, tt.batch, tt.namespaces)
+			newObj := rackRevisionCluster(tt.size, changed, tt.batch, tt.namespaces)
+
+			err := validateRackRevisionChange(oldObj, newObj)
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("ScaleDownFirst: got %v, want an error containing %q", err, tt.wantErr)
+			}
+
+			newObj.Spec.RackConfig.RevisionUpdateStrategy = asdbv1.RevisionUpdateScaleUpFirst
+			if err := validateRackRevisionChange(oldObj, newObj); err != nil {
+				t.Fatalf("ScaleUpFirst: %v", err)
+			}
+		})
+	}
+}
