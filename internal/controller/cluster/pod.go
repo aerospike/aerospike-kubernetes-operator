@@ -1765,8 +1765,16 @@ func (r *SingleClusterReconciler) getConfigMap(ctx context.Context, rackIdentifi
 
 // configDiff compares the rack's aerospikeConfig in the spec with the config last applied
 // to the pod. It returns the parameters that differ and the version of the config schema
-// used to compare them. A pod whose server version runs without a schema gets no diff and
-// no schema version, so any config change on it is applied by a restart.
+// used to compare them. The schema is the one the webhook validated against, and two
+// cases are logged:
+//   - On a fallback, which the cluster's validation policy has to allow, defaults and
+//     dynamic flags come from a lower version's schema.
+//   - A pod whose server version runs without a schema, which the operator has to allow,
+//     gets no diff and no schema version, so any config change on it is applied by a
+//     restart.
+//
+// When the version has no schema and neither applies, the version is used unchanged and
+// the diff falls back to a rolling restart as before.
 func (r *SingleClusterReconciler) configDiff(rackState *RackState, pod *corev1.Pod) (
 	specToStatusDiffs asconfig.DynamicConfigMap, schemaVersion string, err error,
 ) {
@@ -1777,43 +1785,26 @@ func (r *SingleClusterReconciler) configDiff(rackState *RackState, pod *corev1.P
 		return nil, "", err
 	}
 
-	schemaVersion, skip := r.configSchemaVersion(version)
-	if skip {
-		return nil, "", nil
-	}
-
-	specToStatusDiffs, err = getConfDiff(r.Log, rackState.Rack.AerospikeConfig.Value, pod.Annotations, schemaVersion)
-	if err != nil {
-		return nil, "", err
-	}
-
-	return specToStatusDiffs, schemaVersion, nil
-}
-
-// configSchemaVersion returns the version whose config schema drives the config diff
-// and the dynamic-update check for a pod running the given server version. It matches
-// what the webhook validated against, and records a warning event in two cases:
-//   - On a fallback, which the cluster's validation policy has to allow, since defaults
-//     and dynamic flags then come from a lower version's schema.
-//   - When the version runs without a schema, which the operator has to allow. skip is
-//     then true and there is no schema version.
-//
-// When the version has no schema and neither applies, it returns version unchanged, and
-// the diff falls back to a rolling restart as before.
-func (r *SingleClusterReconciler) configSchemaVersion(version string) (schemaVersion string, skip bool) {
 	schema := configschema.Resolve(version, r.aeroCluster.Spec.ValidationPolicy)
 
 	switch {
 	case schema.Skip:
-		r.Recorder.Eventf(r.aeroCluster, corev1.EventTypeWarning, "ConfigSchemaSkipped",
-			"Server version %s has no config schema; applying config changes by a restart", version)
+		r.Log.Info("Server version has no config schema, applying config changes by a restart",
+			"pod", utils.GetNamespacedName(pod), "version", version)
+
+		return nil, "", nil
 	case schema.FellBack:
-		r.Recorder.Eventf(r.aeroCluster, corev1.EventTypeWarning, "ConfigSchemaFallback",
-			"Server version %s has no config schema; computing config changes with the %s schema",
-			version, schema.SchemaVersion)
+		r.Log.Info("Server version has no config schema, computing config changes with a lower schema",
+			"pod", utils.GetNamespacedName(pod), "version", version, "schemaVersion", schema.SchemaVersion)
 	}
 
-	return schema.SchemaVersion, schema.Skip
+	specToStatusDiffs, err = getConfDiff(
+		r.Log, rackState.Rack.AerospikeConfig.Value, pod.Annotations, schema.SchemaVersion)
+	if err != nil {
+		return nil, "", err
+	}
+
+	return specToStatusDiffs, schema.SchemaVersion, nil
 }
 
 // isAllDynamicConfig checks if all the configuration changes can be applied dynamically
