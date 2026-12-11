@@ -27,14 +27,12 @@ const (
 )
 
 // createTLSProtocolsCluster creates a TLS cluster on a server that accepts TLSv1.3, with the given protocols.
-func createTLSProtocolsCluster(ctx context.Context, nsName types.NamespacedName, protocols string) {
-	GinkgoHelper()
-
+func createTLSProtocolsCluster(ctx context.Context, nsName types.NamespacedName, protocols string) error {
 	aeroCluster := testCluster.CreateBasicTLSCluster(nsName, 2)
 	aeroCluster.Spec.Image = testutil.GetEnterpriseImage(tls13ServerVersion)
 	setTLSProtocols(aeroCluster.Spec.AerospikeConfig, protocols)
 
-	Expect(envtests.K8sClient.Create(ctx, aeroCluster)).To(Succeed())
+	return envtests.K8sClient.Create(ctx, aeroCluster)
 }
 
 // setTLSProtocols sets protocols on the first tls block of conf, or removes it for the default.
@@ -63,11 +61,23 @@ var _ = Describe("TLS protocols webhook validation", func() {
 		deleteCluster(ctx, nsName)
 	})
 
+	DescribeTable("protocols the server would misread",
+		func(protocols, wantMsg string) {
+			err := createTLSProtocolsCluster(ctx, nsName, protocols)
+			Expect(err).To(HaveOccurred())
+			envtests.NewStatusErrorMatcher().
+				WithMessageSubstrings(testutil.WebhookErrorPrefix, wantMsg).
+				Validate(err)
+		},
+		Entry("rejects a space", "TLSv1.2 +TLSv1.3", "contains a space"),
+		Entry("rejects a later entry without a + or - prefix", "TLSv1.2,TLSv1.3", "needs a + or - prefix"),
+	)
+
 	// The cluster is created with oldSpec, status is set to applied (the value nodes last ran), and the spec
 	// is then updated to newSpec.
 	DescribeTable("protocols update",
 		func(applied, oldSpec, newSpec string, wantErr bool) {
-			createTLSProtocolsCluster(ctx, nsName, oldSpec)
+			Expect(createTLSProtocolsCluster(ctx, nsName, oldSpec)).To(Succeed())
 
 			current, err := testCluster.GetCluster(envtests.K8sClient, ctx, nsName)
 			Expect(err).ToNot(HaveOccurred())
@@ -112,24 +122,30 @@ var _ = Describe("TLS protocols webhook validation", func() {
 		Entry("allows any change before the first reconcile", tlsNotReconciled, tlsProtocolsA, tlsProtocolsC, false),
 		Entry("rejects A to C", tlsProtocolsA, tlsProtocolsA, tlsProtocolsC, true),
 		Entry("rejects C to A", tlsProtocolsC, tlsProtocolsC, tlsProtocolsA, true),
+		Entry("rejects A to C in lower case, as the server ignores case", tlsProtocolsA, tlsProtocolsA, "tlsv1.3", true),
 		Entry("rejects all to C", "all", "all", tlsProtocolsC, true),
-		Entry("rejects A to C while B to C rolls out", tlsProtocolsB, tlsProtocolsC, tlsProtocolsA, true),
+		Entry("rejects C to A while B to C rolls out", tlsProtocolsB, tlsProtocolsC, tlsProtocolsA, true),
+		Entry("rejects B to C while A to B rolls out", tlsProtocolsA, tlsProtocolsB, tlsProtocolsC, true),
 		Entry("rejects a change sharing only TLS 1.1, which FIPS mode ignores",
 			"TLSv1.1,+TLSv1.3", "TLSv1.1,+TLSv1.3", "all", true),
 	)
 
-	It("rejects rolling back to 8.2.0 while protocols names TLSv1.3", func() {
-		createTLSProtocolsCluster(ctx, nsName, tlsProtocolsB)
+	DescribeTable("rejects rolling back to 8.2.0 while protocols names TLSv1.3",
+		func(protocols string) {
+			Expect(createTLSProtocolsCluster(ctx, nsName, protocols)).To(Succeed())
 
-		current, err := testCluster.GetCluster(envtests.K8sClient, ctx, nsName)
-		Expect(err).ToNot(HaveOccurred())
+			current, err := testCluster.GetCluster(envtests.K8sClient, ctx, nsName)
+			Expect(err).ToNot(HaveOccurred())
 
-		current.Spec.Image = testutil.GetEnterpriseImage("8.2.0.0")
+			current.Spec.Image = testutil.GetEnterpriseImage("8.2.0.0")
 
-		err = envtests.K8sClient.Update(ctx, current)
-		Expect(err).To(HaveOccurred())
-		envtests.NewStatusErrorMatcher().
-			WithMessageSubstrings(testutil.WebhookErrorPrefix, "TLSv1.3 requires Aerospike Server >= 8.2.1").
-			Validate(err)
-	})
+			err = envtests.K8sClient.Update(ctx, current)
+			Expect(err).To(HaveOccurred())
+			envtests.NewStatusErrorMatcher().
+				WithMessageSubstrings(testutil.WebhookErrorPrefix, "TLSv1.3 requires Aerospike Server >= 8.2.1").
+				Validate(err)
+		},
+		Entry("as written", tlsProtocolsB),
+		Entry("in lower case", "TLSv1.2,+tlsv1.3"),
+	)
 })

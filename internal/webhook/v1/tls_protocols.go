@@ -20,11 +20,12 @@ const (
 )
 
 // tlsVersionBits maps each protocols entry the operator checks to the TLS versions it stands for, one bit per
-// version. Values with any other entry aren't checked.
+// version, keyed in lower case as the server matches names case-insensitively. Values with any other entry
+// aren't checked.
 //
 // The operator's idea of "all" and of the default must never accept more than the server does.
 var tlsVersionBits = map[string]uint8{
-	"TLSv1": 1, "TLSv1.1": 2, "TLSv1.2": 4, "TLSv1.3": 8,
+	"tlsv1": 1, "tlsv1.1": 2, "tlsv1.2": 4, "tlsv1.3": 8,
 	// TODO: SERVER-2824 will add TLS 1.3 to "all". Don't add it here unconditionally: the operator also
 	// manages clusters on older servers, where "all" has no TLS 1.3. Either keep this value (worst case, a
 	// change that would have worked is blocked) or pick it by the cluster's server version.
@@ -42,10 +43,10 @@ func tlsVersions(value string) (versions uint8, ok bool) {
 	if value == "" {
 		// TODO: SERVER-2824 will make the default "TLSv1.2,+TLSv1.3". Don't change this unconditionally,
 		// for the same reason as "all" in tlsVersionBits: older servers keep TLS 1.2 only.
-		return tlsVersionBits["TLSv1.2"], true
+		return tlsVersionBits["tlsv1.2"], true
 	}
 
-	for _, entry := range strings.Split(value, ",") {
+	for _, entry := range strings.Split(strings.ToLower(value), ",") {
 		bit, found := tlsVersionBits[strings.TrimLeft(entry, "+-")]
 		if !found {
 			return 0, false
@@ -105,7 +106,7 @@ func validateTLSProtocols(version string, conf map[string]interface{}) error {
 		}
 
 		if cmp, err := lib.CompareVersions(version, tls13MinVersion); err == nil && cmp < 0 &&
-			strings.Contains(protocols, "TLSv1.3") {
+			strings.Contains(strings.ToLower(protocols), "tlsv1.3") {
 			return fmt.Errorf("tls %q: protocols %q: TLSv1.3 requires Aerospike Server >= %s, and image "+
 				"version %s refuses to start with it", name, protocols, tls13MinVersion, version)
 		}
@@ -114,17 +115,35 @@ func validateTLSProtocols(version string, conf map[string]interface{}) error {
 	return nil
 }
 
-// validateTLSProtocolsUpdate rejects a protocols change whose old and new values share no TLS version, as
-// nodes on the two values couldn't connect during the rolling restart. When both values accept TLS 1.2 or 1.3,
-// a shared TLS 1.0 or 1.1 doesn't count, as FIPS mode ignores them. Going back to the last applied value
-// is allowed, so a split cluster can be recovered, and a cluster that never completed a reconcile isn't
-// checked.
+// shareTLSVersion reports whether nodes on protocols values a and b can connect. When both accept TLS 1.2 or
+// 1.3, a shared TLS 1.0 or 1.1 doesn't count, as FIPS mode ignores them. A value with an unknown entry is
+// assumed to connect.
+func shareTLSVersion(a, b string) bool {
+	aVersions, aOK := tlsVersions(a)
+	bVersions, bOK := tlsVersions(b)
+
+	if !aOK || !bOK {
+		return true
+	}
+
+	shared := aVersions & bVersions
+	if aVersions&modernTLSVersions != 0 && bVersions&modernTLSVersions != 0 {
+		shared &= modernTLSVersions
+	}
+
+	return shared != 0
+}
+
+// validateTLSProtocolsUpdate rejects a protocols change that shares no TLS version with a value nodes may still
+// run: the old spec value, or the last applied one while a rolling restart is in progress. Nodes on the two
+// values couldn't connect. Going back to the last applied value is allowed, so a split cluster can be
+// recovered, and a cluster that never completed a reconcile isn't checked.
 func validateTLSProtocolsUpdate(incomingSpec, outgoingSpec, currentStatus *asdbv1.AerospikeConfigSpec) error {
 	if currentStatus == nil {
 		return nil
 	}
 
-	applied := tlsProtocols(currentStatus.Value)
+	appliedValues := tlsProtocols(currentStatus.Value)
 	oldValues := tlsProtocols(outgoingSpec.Value)
 
 	for name, newValue := range tlsProtocols(incomingSpec.Value) {
@@ -133,26 +152,23 @@ func validateTLSProtocolsUpdate(incomingSpec, outgoingSpec, currentStatus *asdbv
 			continue
 		}
 
-		if appliedValue, ok := applied[name]; ok && newValue == appliedValue {
-			continue
+		running := []string{oldValue}
+
+		if appliedValue, applied := appliedValues[name]; applied {
+			if newValue == appliedValue {
+				continue
+			}
+
+			running = append(running, appliedValue)
 		}
 
-		oldVersions, oldOK := tlsVersions(oldValue)
-		newVersions, newOK := tlsVersions(newValue)
-
-		if !oldOK || !newOK {
-			continue
-		}
-
-		shared := oldVersions & newVersions
-		if oldVersions&modernTLSVersions != 0 && newVersions&modernTLSVersions != 0 {
-			shared &= modernTLSVersions
-		}
-
-		if shared == 0 {
-			return fmt.Errorf("tls %q: protocols %q and %q share no TLS version, so nodes on the old and new "+
-				"value couldn't connect during the rolling restart. Change it in two steps, through a value "+
-				"that accepts both, e.g. %q", name, oldValue, newValue, twoStepExample)
+		for _, value := range running {
+			if !shareTLSVersion(value, newValue) {
+				return fmt.Errorf("tls %q: protocols %q and %q share no TLS version, so nodes on %q couldn't "+
+					"connect to restarted nodes during the rolling restart. Change it in two steps, through a "+
+					"value that accepts both, e.g. %q, and let each rolling restart finish", name, value, newValue,
+					value, twoStepExample)
+			}
 		}
 	}
 
