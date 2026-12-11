@@ -30,8 +30,8 @@ func TestParseAllowUnvalidatedVersions(t *testing.T) {
 			}
 
 			// After startup an invalid value counts as off.
-			if allowed := AllowUnvalidatedVersions(); allowed != tc.want {
-				t.Fatalf("AllowUnvalidatedVersions with %q = %v, want %v", tc.value, allowed, tc.want)
+			if allowed := AreUnvalidatedVersionsAllowed(); allowed != tc.want {
+				t.Fatalf("AreUnvalidatedVersionsAllowed with %q = %v, want %v", tc.value, allowed, tc.want)
 			}
 		})
 	}

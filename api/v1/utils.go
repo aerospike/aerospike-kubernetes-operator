@@ -198,17 +198,17 @@ func ParseAllowUnvalidatedVersions() (bool, error) {
 	return allow, nil
 }
 
-// AllowUnvalidatedVersions reports whether the operator is enabled to run unvalidated versions without
+// AreUnvalidatedVersionsAllowed reports whether the operator is enabled to run unvalidated versions without
 // config schema. An invalid value of the setting counts as false; the operator does not start with one.
-func AllowUnvalidatedVersions() bool {
+func AreUnvalidatedVersionsAllowed() bool {
 	allow, _ := ParseAllowUnvalidatedVersions()
 
 	return allow
 }
 
-// AllowConfigSchemaFallback reports whether policy lets the operator validate a server version
+// IsConfigSchemaFallbackAllowed reports whether policy lets the operator validate a server version
 // that has no config schema against the nearest lower schema of the same major version.
-func AllowConfigSchemaFallback(policy *ValidationPolicySpec) bool {
+func IsConfigSchemaFallbackAllowed(policy *ValidationPolicySpec) bool {
 	return policy != nil && policy.AllowConfigSchemaFallback
 }
 

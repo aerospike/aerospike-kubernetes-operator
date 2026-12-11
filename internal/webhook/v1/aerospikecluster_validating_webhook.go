@@ -449,7 +449,7 @@ func validateVersionChange(oldObject, newObject *asdbv1.AerospikeCluster) error 
 	// The old spec counts because that version was admitted under it, so one update
 	// can move to a version that has a schema and turn the fallback off.
 	outgoingPolicy := newObject.Spec.ValidationPolicy
-	if !asdbv1.AllowConfigSchemaFallback(outgoingPolicy) {
+	if !asdbv1.IsConfigSchemaFallbackAllowed(outgoingPolicy) {
 		outgoingPolicy = oldObject.Spec.ValidationPolicy
 	}
 

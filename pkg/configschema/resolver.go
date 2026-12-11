@@ -161,5 +161,5 @@ func Resolve(version string, policy *asdbv1.ValidationPolicySpec) SchemaResoluti
 		return SchemaResolution{SchemaVersion: version}
 	}
 
-	return r.Resolve(version, asdbv1.AllowConfigSchemaFallback(policy), asdbv1.AllowUnvalidatedVersions())
+	return r.Resolve(version, asdbv1.IsConfigSchemaFallbackAllowed(policy), asdbv1.AreUnvalidatedVersionsAllowed())
 }
