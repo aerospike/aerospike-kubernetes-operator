@@ -5,7 +5,6 @@ package v1
 import (
 	"fmt"
 	"net"
-	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -69,7 +68,7 @@ func IsPredefinedRole(roleName string, previewFeatures []string) bool {
 
 	_, ok := backupRestoreRoles[roleName]
 
-	return ok && slices.Contains(previewFeatures, PreviewFeatureBackupRestore)
+	return ok && IsPreviewFeatureEnabled(previewFeatures, PreviewFeatureBackupRestore)
 }
 
 // Expect at least one user with these required roles.

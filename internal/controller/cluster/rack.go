@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -2833,7 +2832,7 @@ func getWorkDirSubPathVolumeMounts(basePath string, previewFeatures []string) []
 	subDirs := []string{asdbv1.WorkDirSubPathSmd, asdbv1.WorkDirSubPathUsr}
 
 	// The server keeps restore progress in <work-directory>/restore; a restarted node needs it to resume.
-	if slices.Contains(previewFeatures, asdbv1.PreviewFeatureBackupRestore) {
+	if asdbv1.IsPreviewFeatureEnabled(previewFeatures, asdbv1.PreviewFeatureBackupRestore) {
 		subDirs = append(subDirs, asdbv1.WorkDirSubPathRestore)
 	}
 

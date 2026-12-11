@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -213,6 +214,11 @@ func AreUnvalidatedVersionsAllowed() bool {
 // that has no config schema against the nearest lower schema of the same major version.
 func IsConfigSchemaFallbackAllowed(policy *ValidationPolicySpec) bool {
 	return policy != nil && policy.AllowConfigSchemaFallback
+}
+
+// IsPreviewFeatureEnabled reports whether name is listed in previewFeatures.
+func IsPreviewFeatureEnabled(previewFeatures []string, name string) bool {
+	return slices.Contains(previewFeatures, name)
 }
 
 // GetConfiguredWorkDirectory returns the Aerospike work directory configured in aerospikeConfig.
