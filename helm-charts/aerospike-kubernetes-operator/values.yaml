@@ -116,6 +116,16 @@ aerospikeKubernetesInitRegistryNamespace: "aerospike" # @schema nullable
 # -- Name and tag of aerospike-init image
 aerospikeKubernetesInitNameTag: "aerospike-kubernetes-init:2.6.0-dev2" # @schema nullable
 
+# -- Let the operator run an Aerospike server version it has no config schema for, without
+# validating it. Meant for development and testing, such as a server dev build. It changes
+# nothing for a version the operator has a schema for. For a version it has none for,
+# aerospikeConfig is not checked against a config schema, every config change is a
+# rolling restart, and a spec.previewFeatures name the operator does not know is passed
+# to the server unchecked. A cluster that sets
+# spec.validationPolicy.allowConfigSchemaFallback is still validated when a lower schema
+# of the same major exists.
+allowUnvalidatedAerospikeVersions: false # @schema type: [boolean, string, "null"]
+
 # -- Resources - limits / requests
 resources: # @schema hidden
   limits:

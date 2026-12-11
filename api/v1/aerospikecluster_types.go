@@ -748,7 +748,18 @@ type Rack struct { //nolint:govet // for readability
 type ValidationPolicySpec struct {
 	// skipWorkDirValidate validates that Aerospike work directory is mounted on a persistent file storage.
 	// Defaults to false.
-	SkipWorkDirValidate bool `json:"skipWorkDirValidate"`
+	// +optional
+	SkipWorkDirValidate bool `json:"skipWorkDirValidate,omitempty"`
+
+	// allowConfigSchemaFallback lets the operator validate a server version it has no config schema for
+	// against the nearest lower schema of the same major version, for example 8.2.1 against 8.2.0.
+	// A server version is epoch.major.minor.patch, so the fallback does not cross a major version:
+	// 8.3.0 is not validated against 8.2.0.
+	// It has no effect on a version that has its own schema. Use it only when the configuration
+	// parameters this cluster sets are unchanged between the two versions.
+	// Defaults to false.
+	// +optional
+	AllowConfigSchemaFallback bool `json:"allowConfigSchemaFallback,omitempty"`
 
 	// Deprecated: SkipXdrDlogFileValidate is no longer in use. Setting this field will produce an admission
 	// warning. This field will be blocked in future versions.
