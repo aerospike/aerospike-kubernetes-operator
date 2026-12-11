@@ -1786,8 +1786,6 @@ func validatePreviewFeatures(
 ) (admission.Warnings, error) {
 	var warnings admission.Warnings
 
-	enabledSet := sets.New[string](cluster.Spec.PreviewFeatures...)
-
 	for _, name := range cluster.Spec.PreviewFeatures {
 		info, known := asdbv1.PreviewFeatureVersions[name]
 		if !known {
@@ -1837,7 +1835,11 @@ func validatePreviewFeatures(
 		return warnings, err
 	}
 
-	if !checkpointGA && !enabledSet.Has(asdbv1.PreviewFeatureIndexCheckpoint) {
+	checkpointEnabled := asdbv1.IsPreviewFeatureEnabled(
+		cluster.Spec.PreviewFeatures, asdbv1.PreviewFeatureIndexCheckpoint,
+	)
+
+	if !checkpointGA && !checkpointEnabled {
 		for idx := range cluster.Spec.RackConfig.Racks {
 			rack := &cluster.Spec.RackConfig.Racks[idx]
 
