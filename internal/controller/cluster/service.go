@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -12,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	asdbv1 "github.com/aerospike/aerospike-kubernetes-operator/v4/api/v1"
@@ -71,6 +73,7 @@ func (r *SingleClusterReconciler) createOrUpdateSTSHeadlessSvc(ctx context.Conte
 			},
 		}
 
+		service.Spec.IPFamilyPolicy = ptr.To(r.ipFamilyPolicy())
 		service.Spec.Ports = r.getServicePorts()
 
 		// Set AerospikeCluster instance as the owner and controller
@@ -152,6 +155,8 @@ func (r *SingleClusterReconciler) reconcileSTSLoadBalancerSvc(ctx context.Contex
 			if len(loadBalancer.ExternalTrafficPolicy) > 0 {
 				service.Spec.ExternalTrafficPolicy = loadBalancer.ExternalTrafficPolicy
 			}
+
+			service.Spec.IPFamilyPolicy = ptr.To(cmp.Or(loadBalancer.IPFamilyPolicy, corev1.IPFamilyPolicySingleStack))
 
 			// Set AerospikeCluster instance as the owner and controller
 			if nErr := controllerutil.SetControllerReference(
@@ -249,6 +254,10 @@ func (r *SingleClusterReconciler) updateLBService(ctx context.Context, service *
 		updateLBService = true
 	}
 
+	if isIPFamilyPolicyUpdated(service, cmp.Or(loadBalancer.IPFamilyPolicy, corev1.IPFamilyPolicySingleStack)) {
+		updateLBService = true
+	}
+
 	if updateLBService {
 		if err := r.Update(
 			ctx, service, common.UpdateOption,
@@ -327,6 +336,7 @@ func (r *SingleClusterReconciler) createOrUpdatePodService(ctx context.Context, 
 			},
 		}
 
+		service.Spec.IPFamilyPolicy = ptr.To(r.ipFamilyPolicy())
 		service.Spec.Ports = r.getServicePorts()
 
 		// Set AerospikeCluster instance as the owner and controller.
@@ -591,6 +601,28 @@ func (r *SingleClusterReconciler) isServiceMetadataUpdated(
 	return needsUpdate
 }
 
+// ipFamilyPolicy returns the ipFamilyPolicy of the headless and per-pod Services: PreferDualStack while
+// advertise-ipv6 is set, as kube-proxy and DNS cover only a Service's own families, and SingleStack otherwise.
+func (r *SingleClusterReconciler) ipFamilyPolicy() corev1.IPFamilyPolicy {
+	if asdbv1.IsAdvertiseIPv6Enabled(r.aeroCluster) {
+		return corev1.IPFamilyPolicyPreferDualStack
+	}
+
+	return corev1.IPFamilyPolicySingleStack
+}
+
+// isIPFamilyPolicyUpdated returns true if the Service's ipFamilyPolicy had to be changed.
+func isIPFamilyPolicyUpdated(service *corev1.Service, want corev1.IPFamilyPolicy) bool {
+	// An unset policy is defaulted to SingleStack by the API server.
+	if ptr.Deref(service.Spec.IPFamilyPolicy, corev1.IPFamilyPolicySingleStack) == want {
+		return false
+	}
+
+	service.Spec.IPFamilyPolicy = ptr.To(want)
+
+	return true
+}
+
 func (r *SingleClusterReconciler) updateService(
 	ctx context.Context,
 	service *corev1.Service,
@@ -614,6 +646,10 @@ func (r *SingleClusterReconciler) updateService(
 	// on services created by older AKO versions and must be backfilled on upgrade.
 	if !service.Spec.PublishNotReadyAddresses {
 		service.Spec.PublishNotReadyAddresses = true
+		needsUpdate = true
+	}
+
+	if isIPFamilyPolicyUpdated(service, r.ipFamilyPolicy()) {
 		needsUpdate = true
 	}
 

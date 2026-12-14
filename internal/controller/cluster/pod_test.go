@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	asdbv1 "github.com/aerospike/aerospike-kubernetes-operator/v4/api/v1"
+	"github.com/aerospike/aerospike-kubernetes-operator/v4/pkg/configschema"
 )
 
 // ptrUint32 returns a pointer to v.
@@ -522,6 +523,85 @@ namespace dev {
 	t.Run("unparseable annotation - error", func(t *testing.T) {
 		_, err := runningAerospikeConfig(logr.Discard(),
 			podWithConf("namespace test {\n}\nnamespace test {\n}\n"))
+		require.Error(t, err)
+	})
+}
+
+// TestConfigDiffSchema covers the schema the config diff is computed with for a pod, from
+// the cluster's validation policy and the operator setting.
+func TestConfigDiffSchema(t *testing.T) {
+	allowFallback := &asdbv1.ValidationPolicySpec{AllowConfigSchemaFallback: true}
+
+	prev := configschema.SetResolver(configschema.NewResolver(configschema.SchemaMap{"8.2.0": "{}"}))
+
+	t.Cleanup(func() { configschema.SetResolver(prev) })
+
+	reconcilerWith := func(policy *asdbv1.ValidationPolicySpec) *SingleClusterReconciler {
+		return &SingleClusterReconciler{
+			Log: logr.Discard(),
+			aeroCluster: &asdbv1.AerospikeCluster{
+				Spec: asdbv1.AerospikeClusterSpec{ValidationPolicy: policy},
+			},
+		}
+	}
+
+	// podOn returns a pod running the given server version. conf, when set, is the config
+	// last applied to the pod, which a diff is computed from.
+	podOn := func(version, conf string) *corev1.Pod {
+		pod := makePod("pod-0")
+		pod.Spec.Containers = []corev1.Container{{
+			Name:  asdbv1.AerospikeServerContainerName,
+			Image: "aerospike/aerospike-server-enterprise:" + version,
+		}}
+
+		if conf != "" {
+			pod.Annotations = map[string]string{asdbv1.AerospikeConfAnnotation: conf}
+		}
+
+		return pod
+	}
+
+	rackState := &RackState{Rack: &asdbv1.Rack{}}
+
+	tests := []struct {
+		policy *asdbv1.ValidationPolicySpec
+		name   string
+		// unvalidated is the operator's setting that lets a version run without a schema.
+		unvalidated string
+		version     string
+		want        string
+	}{
+		{name: "own schema", version: "8.2.0.1", policy: allowFallback, want: "8.2.0.1"},
+		{name: "fallback uses the lower schema", version: "8.2.5.0", policy: allowFallback, want: "8.2.0"},
+		{name: "nothing relaxed keeps the version", version: "8.2.5.0", want: "8.2.5.0"},
+		{name: "runs without a schema", version: "8.2.5.0", unvalidated: "true"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(asdbv1.AllowUnvalidatedVersionsEnvVar, tc.unvalidated)
+
+			diff, schemaVersion, err := reconcilerWith(tc.policy).configDiff(rackState, podOn(tc.version, ""))
+			require.NoError(t, err)
+			require.Empty(t, diff)
+			require.Equal(t, tc.want, schemaVersion)
+		})
+	}
+
+	// A config that does not parse fails any attempt to compute a diff.
+	const brokenConf = "namespace test {\n}\nnamespace test {\n}\n"
+
+	t.Run("a version that runs without a schema computes no diff", func(t *testing.T) {
+		t.Setenv(asdbv1.AllowUnvalidatedVersionsEnvVar, "true")
+
+		diff, schemaVersion, err := reconcilerWith(nil).configDiff(rackState, podOn("8.2.5.0", brokenConf))
+		require.NoError(t, err)
+		require.Empty(t, diff)
+		require.Empty(t, schemaVersion)
+	})
+
+	t.Run("a fallback still computes the diff", func(t *testing.T) {
+		_, _, err := reconcilerWith(allowFallback).configDiff(rackState, podOn("8.2.5.0", brokenConf))
 		require.Error(t, err)
 	})
 }
