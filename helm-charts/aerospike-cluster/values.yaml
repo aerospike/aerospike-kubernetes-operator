@@ -101,6 +101,7 @@ storage: {}
 ## Validation policy
 validationPolicy: {}
 #   skipWorkDirValidate: true
+#   allowConfigSchemaFallback: false
 
 ## seedsFinderServices defines service (e.g. loadbalancer) to connect to Aerospike
 seedsFinderServices: {}

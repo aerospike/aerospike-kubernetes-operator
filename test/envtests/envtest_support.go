@@ -49,7 +49,6 @@ import (
 	webhookv1beta1 "github.com/aerospike/aerospike-kubernetes-operator/v4/internal/webhook/v1beta1"
 	"github.com/aerospike/aerospike-kubernetes-operator/v4/pkg/configschema"
 	"github.com/aerospike/aerospike-kubernetes-operator/v4/test/testutil"
-	"github.com/aerospike/aerospike-management-lib/asconfig"
 )
 
 // K8sClient is the Kubernetes client for envtests. Exported for use by subpackages (e.g. envtests/cluster).
@@ -76,11 +75,9 @@ func SetupTestEnv() {
 	projectRoot, err := testutil.GetGitRepoRootPath()
 	Expect(err).NotTo(HaveOccurred(), "must run from git repo root")
 
-	schemaMap, err := configschema.NewSchemaMap()
-	Expect(err).NotTo(HaveOccurred(), "Failed to load SchemaMap for tests")
-
+	// Same init as the operator: embedded schemas and the version resolver.
 	testLog := zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(false))
-	asconfig.InitFromMap(testLog, schemaMap)
+	Expect(configschema.Init(testLog)).To(Succeed(), "Failed to load config schemas for tests")
 
 	By("Bootstrapping test environment")
 

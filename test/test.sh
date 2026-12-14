@@ -33,7 +33,7 @@ done
 CRED_PATH=${CRED_PATH:-$HOME/.docker/config.json}
 REGISTRY=${REGISTRY:-568976754000.dkr.ecr.ap-south-1.amazonaws.com}
 REGISTRY_NAMESPACE=${REGISTRY_NAMESPACE:-aerospike}
-INIT_IMAGE_NAME_TAG=${INIT_IMAGE_NAME_TAG:-aerospike-kubernetes-init:2.6.0-dev1}
+INIT_IMAGE_NAME_TAG=${INIT_IMAGE_NAME_TAG:-aerospike-kubernetes-init:2.6.0-dev2}
 
 # Fail before deploying anything, so an unknown test type can't pass with no tests run.
 case "$TEST_TYPE" in
@@ -90,10 +90,13 @@ if [ -n "${OPERATOR_PULL_CRED_PATH:-}" ]; then
 fi
 
 if [ "$TEST_TYPE" = "cluster-test" ]; then
-   make cluster-test FOCUS="$FOCUS" ARGS="$ARGS"
+   # FOCUS goes in the environment, not on the make command line. make expands
+   # $ in command-line values, so a focus like Foo$|Bar would become FooBar.
+   FOCUS="$FOCUS" make cluster-test ARGS="$ARGS"
 elif [ "$TEST_TYPE" = "backup-test" ]; then
    # -k runs every suite even if an earlier one fails, and still exits non-zero.
    make -k backup-service-test backup-test restore-test ARGS="$ARGS"
 elif [ "$TEST_TYPE" = "all-test" ]; then
-   make -k all-test FOCUS="$FOCUS" ARGS="$ARGS"
+   # FOCUS goes in the environment for the same reason as cluster-test above.
+   FOCUS="$FOCUS" make -k all-test ARGS="$ARGS"
 fi

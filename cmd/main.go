@@ -40,7 +40,6 @@ import (
 	webhookv1 "github.com/aerospike/aerospike-kubernetes-operator/v4/internal/webhook/v1"
 	webhookv1beta1 "github.com/aerospike/aerospike-kubernetes-operator/v4/internal/webhook/v1beta1"
 	"github.com/aerospike/aerospike-kubernetes-operator/v4/pkg/configschema"
-	"github.com/aerospike/aerospike-management-lib/asconfig"
 )
 
 var (
@@ -271,13 +270,24 @@ func main() {
 
 	setupLog.Info("Init aerospike-server config schemas")
 
-	schemaMap, err := configschema.NewSchemaMap()
-	if err != nil {
-		setupLog.Error(err, "Unable to Load SchemaMap")
+	if err = configschema.Init(setupLog); err != nil {
+		setupLog.Error(err, "Unable to load config schemas")
 		os.Exit(1)
 	}
 
-	asconfig.InitFromMap(setupLog, schemaMap)
+	// An invalid value of the setting stops the operator; a valid true is logged.
+	allowUnvalidatedVersions, err := asdbv1.ParseAllowUnvalidatedVersions()
+	if err != nil {
+		setupLog.Error(err, "Invalid unvalidated versions setting")
+		os.Exit(1)
+	}
+
+	if allowUnvalidatedVersions {
+		setupLog.Info("Server versions without a config schema run unvalidated: their aerospikeConfig is "+
+			"not checked against a schema, and preview features unknown to the operator are passed to "+
+			"the server unchecked",
+			"setting", asdbv1.AllowUnvalidatedVersionsEnvVar)
+	}
 
 	eventBroadcaster := record.NewBroadcasterWithCorrelatorOptions(
 		record.CorrelatorOptions{

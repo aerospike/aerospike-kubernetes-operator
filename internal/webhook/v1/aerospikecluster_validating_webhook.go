@@ -23,6 +23,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"maps"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -41,6 +42,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	asdbv1 "github.com/aerospike/aerospike-kubernetes-operator/v4/api/v1"
+	"github.com/aerospike/aerospike-kubernetes-operator/v4/pkg/configschema"
 	"github.com/aerospike/aerospike-kubernetes-operator/v4/pkg/jsonpatch"
 	"github.com/aerospike/aerospike-kubernetes-operator/v4/pkg/utils"
 	"github.com/aerospike/aerospike-kubernetes-operator/v4/pkg/validation"
@@ -248,32 +250,12 @@ func (acv *AerospikeClusterCustomValidator) ValidateUpdate(_ context.Context,
 		return warnings, vErr
 	}
 
-	if err := validateEnableDynamicConfigUpdate(aerospikeCluster); err != nil {
-		return warnings, err
-	}
-
-	if err := validateNLBInitVersion(aerospikeCluster); err != nil {
-		return warnings, err
-	}
-
 	if err := validateImageUpdate(oldObject.Spec.Image, aerospikeCluster.Spec.Image); err != nil {
 		return warnings, err
 	}
 
-	outgoingVersion, err := asdbv1.GetImageVersion(oldObject.Spec.Image)
-	if err != nil {
+	if err := validateVersionChange(oldObject, aerospikeCluster); err != nil {
 		return warnings, err
-	}
-
-	incomingVersion, err := asdbv1.GetImageVersion(aerospikeCluster.Spec.Image)
-	if err != nil {
-		return warnings, err
-	}
-
-	if err := asconfig.IsValidUpgrade(
-		outgoingVersion, incomingVersion,
-	); err != nil {
-		return warnings, fmt.Errorf("failed to start upgrade: %v", err)
 	}
 
 	// MultiPodPerHost cannot be updated
@@ -451,6 +433,68 @@ func buildNamespaceMap(aerospikeConfig map[string]interface{}) map[string]map[st
 	return result
 }
 
+// validateVersionChange runs the lib's upgrade check on an update from oldObject to newObject.
+func validateVersionChange(oldObject, newObject *asdbv1.AerospikeCluster) error {
+	outgoingVersion, err := asdbv1.GetImageVersion(oldObject.Spec.Image)
+	if err != nil {
+		return err
+	}
+
+	incomingVersion, err := asdbv1.GetImageVersion(newObject.Spec.Image)
+	if err != nil {
+		return err
+	}
+
+	incoming := configschema.Resolve(incomingVersion, newObject.Spec.ValidationPolicy)
+
+	// The outgoing version may fall back if either the new or the old spec allows it.
+	// The old spec counts because that version was admitted under it, so one update
+	// can move to a version that has a schema and turn the fallback off.
+	outgoingPolicy := newObject.Spec.ValidationPolicy
+	if !asdbv1.IsConfigSchemaFallbackAllowed(outgoingPolicy) {
+		outgoingPolicy = oldObject.Spec.ValidationPolicy
+	}
+
+	outgoing := configschema.Resolve(outgoingVersion, outgoingPolicy)
+
+	// The lib's upgrade check needs a config schema for both versions, so it is skipped
+	// when either version runs without one. Otherwise each version is passed as resolved:
+	//   - unchanged, and the lib rejects it as before if it has no schema for it, or
+	//   - as the fallback schema's version.
+	// Passing the fallback's version gives the same result as the real one: a fallback
+	// stays within the major version, and the lib's upgrade-jump rules only concern
+	// versions older than 5.0, which the operator does not support.
+	if outgoing.Skip || incoming.Skip {
+		return nil
+	}
+
+	if err := asconfig.IsValidUpgrade(outgoing.SchemaVersion, incoming.SchemaVersion); err != nil {
+		return fmt.Errorf("failed to start upgrade: %v", err)
+	}
+
+	return nil
+}
+
+// resolveConfigSchema decides how the aerospikeConfig of cluster, which runs the server
+// version, is checked against a config schema, and returns the warning that goes with it.
+func resolveConfigSchema(
+	cluster *asdbv1.AerospikeCluster, version string,
+) (configschema.SchemaResolution, admission.Warnings) {
+	schema := configschema.Resolve(version, cluster.Spec.ValidationPolicy)
+
+	switch {
+	case schema.Skip:
+		return schema, admission.Warnings{fmt.Sprintf(
+			"aerospike server version %s has no config schema; aerospikeConfig is not validated and "+
+				"every config change is applied by a rolling restart, because %s is enabled on the operator",
+			version, asdbv1.AllowUnvalidatedVersionsEnvVar)}
+	case schema.FellBack:
+		return schema, admission.Warnings{configschema.FallbackWarning(version, schema.SchemaVersion)}
+	}
+
+	return schema, nil
+}
+
 func validate(aslog logr.Logger, cluster *asdbv1.AerospikeCluster) (admission.Warnings, error) {
 	aslog.V(1).Info("Validate AerospikeCluster spec", "obj.Spec", cluster.Spec)
 
@@ -478,37 +522,13 @@ func validate(aslog logr.Logger, cluster *asdbv1.AerospikeCluster) (admission.Wa
 		)
 	}
 
-	initVersion, err := asdbv1.GetImageVersion(asdbv1.GetAerospikeInitContainerImage(cluster))
+	// Only the config schema check uses schema. Version gates keep using version.
+	schema, schemaWarnings := resolveConfigSchema(cluster, version)
+	warnings = append(warnings, schemaWarnings...)
+
+	err = validateInitVersionGatedFeatures(cluster)
 	if err != nil {
 		return warnings, err
-	}
-
-	if asdbv1.GetBool(cluster.Spec.EnableDynamicConfigUpdate) {
-		below, belowErr := isInitVersionBelow(initVersion, minInitVersionForDynamicConf)
-		if belowErr != nil {
-			return warnings, belowErr
-		}
-
-		if below {
-			return warnings, fmt.Errorf("cannot set enableDynamicConfigUpdate flag, init container version is less"+
-				" than %s. Please visit https://aerospike.com/docs/cloud/kubernetes/operator/Cluster-configuration-settings#spec"+
-				" for more details about enableDynamicConfigUpdate flag",
-				minInitVersionForDynamicConf)
-		}
-	}
-
-	// Only init containers from minInitVersionForNLB onwards can advertise the load balancer
-	// address with the per-pod NodePort.
-	if cluster.Spec.AerospikeNetworkPolicy.UsesNetworkLoadBalancer() {
-		below, belowErr := isInitVersionBelow(initVersion, minInitVersionForNLB)
-		if belowErr != nil {
-			return warnings, belowErr
-		}
-
-		if below {
-			return warnings, fmt.Errorf("cannot use 'networkLoadBalancer' network type, init container version %s"+
-				" is less than %s", initVersion, minInitVersionForNLB)
-		}
 	}
 
 	err = validateOperation(cluster)
@@ -517,13 +537,15 @@ func validate(aslog logr.Logger, cluster *asdbv1.AerospikeCluster) (admission.Wa
 	}
 
 	// Validate preview features
-	err = validatePreviewFeatures(cluster, version)
+	expWarns, err := validatePreviewFeatures(cluster, version, schema)
+	warnings = append(warnings, expWarns...)
+
 	if err != nil {
 		return warnings, err
 	}
 
 	// Validate rackConfig
-	warns, err := validateRackConfig(aslog, cluster, version)
+	warns, err := validateRackConfig(aslog, cluster, version, schema)
 
 	warnings = append(warnings, warns...)
 	if err != nil {
@@ -1379,7 +1401,7 @@ func validateResourceAndLimits(
 }
 
 func validateRackConfig(aslog logr.Logger, cluster *asdbv1.AerospikeCluster,
-	version string) (admission.Warnings, error) {
+	version string, schema configschema.SchemaResolution) (admission.Warnings, error) {
 	var warnings admission.Warnings
 
 	// If EnableRackIDOverride is enabled, only single rack is allowed
@@ -1414,6 +1436,7 @@ func validateRackConfig(aslog logr.Logger, cluster *asdbv1.AerospikeCluster,
 
 	rackMap := map[int]bool{}
 	migrateFillDelaySet := sets.Set[uint32]{}
+	advertiseIPv6Set := sets.Set[bool]{}
 
 	var racksBlockedFromRoster int
 
@@ -1471,7 +1494,7 @@ func validateRackConfig(aslog logr.Logger, cluster *asdbv1.AerospikeCluster,
 		// Validate common aerospike config schema and fields
 		var configWarns admission.Warnings
 
-		configWarns, err = validateAerospikeConfig(aslog, version,
+		configWarns, err = validateAerospikeConfig(aslog, version, schema,
 			&rack.AerospikeConfig, &rack.Storage, int(cluster.Spec.Size),
 			cluster.Spec.OperatorClientCertSpec,
 		)
@@ -1502,6 +1525,8 @@ func validateRackConfig(aslog logr.Logger, cluster *asdbv1.AerospikeCluster,
 
 		migrateFillDelaySet.Insert(uint32(migrateFillDelay)) //nolint:gosec // migrate-fill-delay is bounded by uint32 range
 
+		advertiseIPv6Set.Insert(asdbv1.GetAdvertiseIPv6(&rack.AerospikeConfig))
+
 		if asdbv1.GetBool(rack.ForceBlockFromRoster) {
 			racksBlockedFromRoster++
 		}
@@ -1514,6 +1539,11 @@ func validateRackConfig(aslog logr.Logger, cluster *asdbv1.AerospikeCluster,
 	// If len of migrateFillDelaySet is more than 1, it means that different migrate-fill-delay is set across racks
 	if migrateFillDelaySet.Len() > 1 {
 		return warnings, fmt.Errorf("migrate-fill-delay value should be same across all racks")
+	}
+
+	// A mixed value would advertise IPv6 from some nodes only, leaving IPv6 clients a partial cluster.
+	if advertiseIPv6Set.Len() > 1 {
+		return warnings, fmt.Errorf("advertise-ipv6 value should be same across all racks")
 	}
 
 	// Validate batch upgrade/restart param
@@ -1697,6 +1727,38 @@ func cgroupMemTrackingWarning(version string, conf map[string]interface{}) admis
 	return nil
 }
 
+// validateUnknownPreviewFeature handles a spec.previewFeatures name that is not in
+// asdbv1.PreviewFeatureVersions, on a cluster that runs the server version; schema is how
+// that version's config is checked. The name is admitted, with the returned warning, only
+// when the version runs without a config schema. A cluster whose config is validated,
+// against the version's own schema or a fallback one, gets no relaxation, so an unknown
+// name is rejected.
+func validateUnknownPreviewFeature(
+	name, version string, schema configschema.SchemaResolution,
+) (warning string, err error) {
+	if schema.Skip {
+		return fmt.Sprintf(
+			"preview feature %q is not known to this operator; passing it to the server unchecked because "+
+				"server version %s has no config schema and %s is enabled",
+			name, version, asdbv1.AllowUnvalidatedVersionsEnvVar,
+		), nil
+	}
+
+	knownNames := slices.Sorted(maps.Keys(asdbv1.PreviewFeatureVersions))
+
+	if schema.FellBack {
+		return "", fmt.Errorf(
+			"unknown preview feature %q; known features: %v. Server version %s is validated against the "+
+				"%s schema by the config schema fallback. To pass a preview feature the operator does not "+
+				"know, turn %s off and set %s=true on the operator",
+			name, knownNames, version, schema.SchemaVersion,
+			configschema.FallbackField, asdbv1.AllowUnvalidatedVersionsEnvVar,
+		)
+	}
+
+	return "", fmt.Errorf("unknown preview feature %q; known features: %v", name, knownNames)
+}
+
 // isPreviewFeatureGA reports whether a known preview feature has graduated to GA in the given
 // server version. A feature still in preview (no GAVersion) is never GA.
 func isPreviewFeatureGA(name, version string) (bool, error) {
@@ -1715,29 +1777,37 @@ func isPreviewFeatureGA(name, version string) (bool, error) {
 	return val >= 0, nil
 }
 
-// validatePreviewFeatures validates spec.previewFeatures: rejects unknown names, checks
-// server version compatibility, rejects a feature that has graduated to GA, and cross-checks
-// with aerospikeConfig fields that require opt-in.
-func validatePreviewFeatures(cluster *asdbv1.AerospikeCluster, version string) error {
+// validatePreviewFeatures validates spec.previewFeatures: rejects unknown names unless the
+// operator runs the version unvalidated, checks server version compatibility, rejects a
+// feature that has graduated to GA, and cross-checks with aerospikeConfig fields that
+// require opt-in.
+func validatePreviewFeatures(
+	cluster *asdbv1.AerospikeCluster, version string, schema configschema.SchemaResolution,
+) (admission.Warnings, error) {
+	var warnings admission.Warnings
+
 	enabledSet := sets.New[string](cluster.Spec.PreviewFeatures...)
-	knownNames := slices.Sorted(maps.Keys(asdbv1.PreviewFeatureVersions))
 
 	for _, name := range cluster.Spec.PreviewFeatures {
 		info, known := asdbv1.PreviewFeatureVersions[name]
 		if !known {
-			return fmt.Errorf(
-				"unknown preview feature %q; known features: %v",
-				name, knownNames,
-			)
+			warning, err := validateUnknownPreviewFeature(name, version, schema)
+			if err != nil {
+				return warnings, err
+			}
+
+			warnings = append(warnings, warning)
+
+			continue
 		}
 
 		val, err := lib.CompareVersions(version, info.MinVersion)
 		if err != nil {
-			return fmt.Errorf("failed to check image version for preview feature %q: %v", name, err)
+			return warnings, fmt.Errorf("failed to check image version for preview feature %q: %v", name, err)
 		}
 
 		if val < 0 {
-			return fmt.Errorf(
+			return warnings, fmt.Errorf(
 				"preview feature %q requires server version >= %s, but image version is %s",
 				name, info.MinVersion, version,
 			)
@@ -1746,11 +1816,11 @@ func validatePreviewFeatures(cluster *asdbv1.AerospikeCluster, version string) e
 		// Same as the server: a graduated name is not a --preview value any more, and asd refuses to start with it.
 		isGA, err := isPreviewFeatureGA(name, version)
 		if err != nil {
-			return err
+			return warnings, err
 		}
 
 		if isGA {
-			return fmt.Errorf(
+			return warnings, fmt.Errorf(
 				"%q is not a preview feature in server version %s: it graduated to GA in %s; "+
 					"remove it from spec.previewFeatures",
 				name, version, info.GAVersion,
@@ -1764,7 +1834,7 @@ func validatePreviewFeatures(cluster *asdbv1.AerospikeCluster, version string) e
 	// skipped.
 	checkpointGA, err := isPreviewFeatureGA(asdbv1.PreviewFeatureIndexCheckpoint, version)
 	if err != nil {
-		return err
+		return warnings, err
 	}
 
 	if !checkpointGA && !enabledSet.Has(asdbv1.PreviewFeatureIndexCheckpoint) {
@@ -1772,12 +1842,12 @@ func validatePreviewFeatures(cluster *asdbv1.AerospikeCluster, version string) e
 			rack := &cluster.Spec.RackConfig.Racks[idx]
 
 			if err := validateNoIndexCheckpointKeys(rack.AerospikeConfig.Value); err != nil {
-				return err
+				return warnings, err
 			}
 		}
 	}
 
-	return nil
+	return warnings, nil
 }
 
 // indexCheckpointNamespaceKeys are the namespace-context keys the server gates behind
@@ -1883,8 +1953,10 @@ func validateAllowUnsafeLua(version string, config map[string]interface{}) error
 	return nil
 }
 
+// validateAerospikeConfig validates a rack's aerospikeConfig. version is the server
+// image version; schema says which config schema validates it, if any.
 func validateAerospikeConfig(
-	aslog logr.Logger, version string, configSpec *asdbv1.AerospikeConfigSpec,
+	aslog logr.Logger, version string, schema configschema.SchemaResolution, configSpec *asdbv1.AerospikeConfigSpec,
 	storage *asdbv1.AerospikeStorageSpec, clSize int,
 	clientCert *asdbv1.AerospikeOperatorClientCertSpec,
 ) (admission.Warnings, error) {
@@ -1894,9 +1966,14 @@ func validateAerospikeConfig(
 		return nil, err
 	}
 
-	// It validates the aerospikeConfig schema and generic aerospikeConfig fields
-	if err := validation.ValidateAerospikeConfig(
-		aslog, version, configSpec.Value, clSize,
+	// It validates the aerospikeConfig schema, unless the version runs without one, and
+	// generic aerospikeConfig fields
+	if schema.Skip {
+		if err := validation.ValidateAerospikeConfigWithoutSchema(configSpec.Value, clSize); err != nil {
+			return nil, err
+		}
+	} else if err := validation.ValidateAerospikeConfig(
+		aslog, schema.SchemaVersion, configSpec.Value, clSize,
 	); err != nil {
 		return nil, err
 	}
@@ -2718,6 +2795,7 @@ func validateNetworkPolicy(cluster *asdbv1.AerospikeCluster) error {
 
 func validateNLBNetworkPolicy(cluster *asdbv1.AerospikeCluster) error {
 	networkPolicy := &cluster.Spec.AerospikeNetworkPolicy
+	advertiseIPv6 := asdbv1.IsAdvertiseIPv6Enabled(cluster)
 
 	// networkLoadBalancer distinguishes pods by their per-pod NodePort. With host networking the
 	// server also listens directly on the node's service port, so reject the combination.
@@ -2731,7 +2809,7 @@ func validateNLBNetworkPolicy(cluster *asdbv1.AerospikeCluster) error {
 		}
 
 		if err := validateLoadBalancerAddress(
-			networkPolicy.LoadBalancerAlternateAccessAddress, "loadBalancerAlternateAccessAddress",
+			networkPolicy.LoadBalancerAlternateAccessAddress, "loadBalancerAlternateAccessAddress", advertiseIPv6,
 		); err != nil {
 			return err
 		}
@@ -2744,7 +2822,7 @@ func validateNLBNetworkPolicy(cluster *asdbv1.AerospikeCluster) error {
 		}
 
 		if err := validateLoadBalancerAddress(
-			networkPolicy.LoadBalancerTLSAlternateAccessAddress, "loadBalancerTLSAlternateAccessAddress",
+			networkPolicy.LoadBalancerTLSAlternateAccessAddress, "loadBalancerTLSAlternateAccessAddress", advertiseIPv6,
 		); err != nil {
 			return err
 		}
@@ -2760,11 +2838,21 @@ func validateNLBNetworkPolicy(cluster *asdbv1.AerospikeCluster) error {
 	return nil
 }
 
-// validateLoadBalancerAddress accepts an IPv4 address, an IPv6 address, or an FQDN.
-func validateLoadBalancerAddress(address, fieldName string) error {
+// validateLoadBalancerAddress accepts an IPv4 address, an FQDN, or, with advertise-ipv6, an IPv6 address.
+func validateLoadBalancerAddress(address, fieldName string, advertiseIPv6 bool) error {
 	fldPath := field.NewPath("spec", "aerospikeNetworkPolicy", fieldName)
-	if len(k8svalidation.IsValidIP(fldPath, address)) == 0 ||
-		len(k8svalidation.IsFullyQualifiedDomainName(fldPath, address)) == 0 {
+
+	if len(k8svalidation.IsValidIP(fldPath, address)) == 0 {
+		// Without advertise-ipv6 the server drops IPv6 addresses, leaving nothing to advertise.
+		if !advertiseIPv6 && net.ParseIP(address).To4() == nil {
+			return fmt.Errorf("%s %q is an IPv6 address: set advertise-ipv6 true in aerospikeConfig.service",
+				fieldName, address)
+		}
+
+		return nil
+	}
+
+	if len(k8svalidation.IsFullyQualifiedDomainName(fldPath, address)) == 0 {
 		return nil
 	}
 
@@ -2924,79 +3012,112 @@ func validateMaxUnavailable(cluster *asdbv1.AerospikeCluster) (admission.Warning
 	return warnings, nil
 }
 
-func validateEnableDynamicConfigUpdate(cluster *asdbv1.AerospikeCluster) error {
-	if !asdbv1.GetBool(cluster.Spec.EnableDynamicConfigUpdate) {
-		return nil
-	}
+// initVersionGatedFeature is a feature that the init container implements, so it needs a minimum init version.
+type initVersionGatedFeature struct {
+	isEnabled  func(cluster *asdbv1.AerospikeCluster) bool
+	name       string // used in error messages
+	minVersion string
+	docURL     string // optional, added to error messages
+}
 
-	_, below, err := isMinRunningInitVersionBelow(cluster.Status.Pods, minInitVersionForDynamicConf)
+// initVersionGatedFeatures lists every feature gated on the init container version.
+// Add an entry here to gate a new one.
+var initVersionGatedFeatures = []initVersionGatedFeature{
+	{
+		name:       "enableDynamicConfigUpdate flag",
+		minVersion: minInitVersionForDynamicConf,
+		docURL:     "https://aerospike.com/docs/cloud/kubernetes/operator/Cluster-configuration-settings#spec",
+		isEnabled: func(cluster *asdbv1.AerospikeCluster) bool {
+			return asdbv1.GetBool(cluster.Spec.EnableDynamicConfigUpdate)
+		},
+	},
+	{
+		name:       "'networkLoadBalancer' network type",
+		minVersion: minInitVersionForNLB,
+		isEnabled: func(cluster *asdbv1.AerospikeCluster) bool {
+			return cluster.Spec.AerospikeNetworkPolicy.UsesNetworkLoadBalancer()
+		},
+	},
+	{
+		name:       "advertise-ipv6",
+		minVersion: minInitVersionForIPv6,
+		isEnabled:  asdbv1.IsAdvertiseIPv6Enabled,
+	},
+}
+
+// validateInitVersionGatedFeatures checks each feature the cluster uses against the spec init image and
+// the running pods' init images, as a warm restart reuses the akoinit binary already in the pod.
+func validateInitVersionGatedFeatures(cluster *asdbv1.AerospikeCluster) error {
+	specInitVersion, err := asdbv1.GetImageVersion(asdbv1.GetAerospikeInitContainerImage(cluster))
 	if err != nil {
 		return err
 	}
 
-	if below {
-		return fmt.Errorf("cannot enable enableDynamicConfigUpdate flag, some init containers are running version less"+
-			" than %s. Please visit https://aerospike.com/docs/cloud/kubernetes/operator/Cluster-configuration-settings#spec"+
-			" for more details about enableDynamicConfigUpdate flag",
-			minInitVersionForDynamicConf)
+	var (
+		minRunningInitVersion string
+		lessThan              bool
+	)
+
+	for idx := range initVersionGatedFeatures {
+		feature := &initVersionGatedFeatures[idx]
+		if !feature.isEnabled(cluster) {
+			continue
+		}
+
+		lessThan, err = isInitVersionLessThan(specInitVersion, feature.minVersion)
+		if err != nil {
+			return err
+		}
+
+		if lessThan {
+			return feature.newError(fmt.Sprintf("init container version %s is less than %s",
+				specInitVersion, feature.minVersion))
+		}
+
+		// No running pods on create.
+		if len(cluster.Status.Pods) == 0 {
+			continue
+		}
+
+		if minRunningInitVersion == "" {
+			if minRunningInitVersion, err = getMinRunningInitVersion(cluster.Status.Pods); err != nil {
+				return err
+			}
+		}
+
+		lessThan, err = isInitVersionLessThan(minRunningInitVersion, feature.minVersion)
+		if err != nil {
+			return err
+		}
+
+		if lessThan {
+			return feature.newError(fmt.Sprintf("some pods are running init container version %s, which is less than %s."+
+				" Upgrade the init container image and let the pods restart first",
+				minRunningInitVersion, feature.minVersion))
+		}
 	}
 
 	return nil
 }
 
-// validateNLBInitVersion checks the init version the running pods use. Switching to
-// networkLoadBalancer warm-restarts pods, which regenerates aerospike.conf with the akoinit
-// binary already in each pod. An older binary does not know networkLoadBalancer and would
-// advertise the pod address instead, so every running pod must already be on minInitVersionForNLB.
-func validateNLBInitVersion(cluster *asdbv1.AerospikeCluster) error {
-	if !cluster.Spec.AerospikeNetworkPolicy.UsesNetworkLoadBalancer() {
-		return nil
+// newError reports that the cluster uses the feature with too old an init container.
+func (feature *initVersionGatedFeature) newError(reason string) error {
+	if feature.docURL == "" {
+		return fmt.Errorf("cannot use %s, %s", feature.name, reason)
 	}
 
-	minInitVersion, below, err := isMinRunningInitVersionBelow(cluster.Status.Pods, minInitVersionForNLB)
-	if err != nil {
-		return err
-	}
-
-	if below {
-		return fmt.Errorf("cannot use 'networkLoadBalancer' network type, some pods are running init container"+
-			" version %s, which is less than %s. Upgrade the init container image and let the pods restart"+
-			" before enabling networkLoadBalancer", minInitVersion, minInitVersionForNLB)
-	}
-
-	return nil
+	return fmt.Errorf("cannot use %s, %s. Please visit %s for more details about %s",
+		feature.name, reason, feature.docURL, feature.name)
 }
 
-// isInitVersionBelow reports whether initVersion is lower than minVersion.
-func isInitVersionBelow(initVersion, minVersion string) (bool, error) {
+// isInitVersionLessThan reports whether initVersion is less than minVersion.
+func isInitVersionLessThan(initVersion, minVersion string) (bool, error) {
 	val, err := lib.CompareVersions(initVersion, minVersion)
 	if err != nil {
 		return false, fmt.Errorf("failed to check init image version: %v", err)
 	}
 
 	return val < 0, nil
-}
-
-// isMinRunningInitVersionBelow returns the lowest init version among the running pods and
-// whether it is lower than minVersion. With no pods there is nothing to check, so it returns false.
-func isMinRunningInitVersionBelow(
-	pods map[string]asdbv1.AerospikePodStatus, minVersion string,
-) (minInitVersion string, below bool, err error) {
-	if len(pods) == 0 {
-		return "", false, nil
-	}
-
-	minInitVersion, err = getMinRunningInitVersion(pods)
-	if err != nil {
-		return "", false, err
-	}
-
-	val, err := lib.CompareVersions(minInitVersion, minVersion)
-	if err != nil {
-		return "", false, fmt.Errorf("failed to check image version: %v", err)
-	}
-
-	return minInitVersion, val < 0, nil
 }
 
 func validateOperationUpdate(oldSpec, newSpec *asdbv1.AerospikeClusterSpec,
