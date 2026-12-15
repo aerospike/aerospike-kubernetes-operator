@@ -2453,7 +2453,7 @@ func negativeUpdateClusterValidationTest(
 			aeroCluster.Spec.Image = testutil.LatestFederalImage
 			err = updateCluster(k8sClient, ctx, aeroCluster)
 			Expect(err).To(HaveOccurred())
-			Expect(err.Error()).To(ContainSubstring("enterprise to federal edition upgrade is not supported"))
+			Expect(err.Error()).To(ContainSubstring("enterprise to federal edition upgrade is allowed only from a UBI image"))
 		})
 
 		It("Should fail if server image updated from federal to non-UBI enterprise", func() {
