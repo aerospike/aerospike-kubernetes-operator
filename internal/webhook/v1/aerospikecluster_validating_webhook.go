@@ -250,7 +250,7 @@ func (acv *AerospikeClusterCustomValidator) ValidateUpdate(_ context.Context,
 		return warnings, vErr
 	}
 
-	if err := validateImageUpdate(oldObject.Spec.Image, oldObject.Status.Image, &aerospikeCluster.Spec); err != nil {
+	if err := validateImageUpdate(&oldObject.Spec, &aerospikeCluster.Spec); err != nil {
 		return warnings, err
 	}
 
@@ -652,14 +652,18 @@ func validateAccessControlUpdate(
 	return validateUsersAuthModeUpdate(oldUsers, newUsers)
 }
 
-func validateImageUpdate(oldImage, statusImage string, newSpec *asdbv1.AerospikeClusterSpec) error {
+func validateImageUpdate(oldSpec, newSpec *asdbv1.AerospikeClusterSpec) error {
+	oldImage := oldSpec.Image
 	newImage := newSpec.Image
 
-	// Going back to federal is allowed only while status still has the federal image.
-	// Status is written only at the end of a successful reconcile.
-	// So a federal status image means the federal to enterprise upgrade has not finished.
-	if isEnterprise(oldImage) && asdbv1.IsFederal(newImage) && !asdbv1.IsFederal(statusImage) {
-		return fmt.Errorf("enterprise to federal edition upgrade is not supported")
+	// Going back to federal is allowed only from a UBI image with enforce-fips true.
+	// This is the state a federal to enterprise upgrade leaves the cluster in.
+	// validateEnforceFIPS allows enforce-fips true only on a UBI image, so checking enforce-fips is enough.
+	if isEnterprise(oldImage) && asdbv1.IsFederal(newImage) && !asdbv1.IsFIPSEnforced(oldSpec) {
+		return fmt.Errorf(
+			"enterprise to federal edition upgrade is allowed only from a UBI image with service.%s set to true",
+			asdbv1.ConfKeyEnforceFIPS,
+		)
 	}
 
 	if asdbv1.IsFederal(oldImage) && isEnterprise(newImage) {

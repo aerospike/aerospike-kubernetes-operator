@@ -2793,6 +2793,11 @@ var _ = Describe("AerospikeCluster validation", func() {
 				// The federal build ignores enforce-fips, so any change is allowed.
 				Entry("federal, enforce-fips turned on", federalImage, false, federalImage, true),
 				Entry("federal, enforce-fips turned off", federalImage, true, federalImage, false),
+				Entry("enterprise UBI with enforce-fips to federal, enforce-fips kept",
+					ubiImage, true, federalImage, true),
+				// Federal before 8.2.1 does not accept enforce-fips, so going back may remove it.
+				Entry("enterprise UBI with enforce-fips to federal, enforce-fips removed",
+					ubiImage, true, federalImage, false),
 			)
 
 			DescribeTable("rejects on update",
@@ -2812,8 +2817,10 @@ var _ = Describe("AerospikeCluster validation", func() {
 					"federal to enterprise edition upgrade requires a UBI image"),
 				Entry("enterprise UBI to non-UBI with enforce-fips", ubiImage, true, ubuntuImage, true,
 					"service.enforce-fips can be true only with a UBI enterprise image"),
-				Entry("enterprise to federal", ubiImage, true, federalImage, true,
-					"enterprise to federal edition upgrade is not supported"),
+				Entry("enterprise UBI without enforce-fips to federal", ubiImage, false, federalImage, false,
+					"enterprise to federal edition upgrade is allowed only from a UBI image with service.enforce-fips set to true"),
+				Entry("enterprise non-UBI to federal", ubuntuImage, false, federalImage, false,
+					"enterprise to federal edition upgrade is allowed only from a UBI image with service.enforce-fips set to true"),
 				// enforce-fips is immutable on an enterprise cluster.
 				Entry("enterprise UBI, enforce-fips turned on", ubiImage, false, ubiImage, true,
 					"service.enforce-fips cannot be updated"),
@@ -2823,38 +2830,6 @@ var _ = Describe("AerospikeCluster validation", func() {
 				Entry("enterprise UBI from a registry named federal, enforce-fips turned off",
 					"registry.federal.example.gov/"+ubiImage, true, "registry.federal.example.gov/"+ubiImage, false,
 					"service.enforce-fips cannot be updated"),
-			)
-
-			// Going back to federal is allowed only while status still has the federal image,
-			// meaning the federal to enterprise upgrade has not finished.
-			DescribeTable("rollback from enterprise UBI to federal",
-				func(statusImage string, newEnforce bool, msg string) {
-					current := createCluster(ubiImage, true)
-
-					current.Status.Image = statusImage
-					Expect(envtests.K8sClient.Status().Update(ctx, current)).To(Succeed())
-
-					current, err := testCluster.GetCluster(envtests.K8sClient, ctx, updateValidationClusterNamespacedName)
-					Expect(err).ToNot(HaveOccurred())
-
-					setSpec(current, federalImage, newEnforce)
-					err = envtests.K8sClient.Update(ctx, current)
-
-					if msg == "" {
-						Expect(err).ToNot(HaveOccurred())
-						return
-					}
-
-					Expect(err).To(HaveOccurred())
-					envtests.NewStatusErrorMatcher().
-						WithMessageSubstrings(testutil.WebhookErrorPrefix, msg).
-						Validate(err)
-				},
-				Entry("allowed while status is federal, enforce-fips kept", federalImage, true, ""),
-				// Federal before 8.2.1 does not accept enforce-fips, so the rollback may remove it.
-				Entry("allowed while status is federal, enforce-fips removed", federalImage, false, ""),
-				Entry("rejected once status is enterprise", ubiImage, true,
-					"enterprise to federal edition upgrade is not supported"),
 			)
 		})
 
