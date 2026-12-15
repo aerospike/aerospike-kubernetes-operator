@@ -250,7 +250,11 @@ func (acv *AerospikeClusterCustomValidator) ValidateUpdate(_ context.Context,
 		return warnings, vErr
 	}
 
-	if err := validateImageUpdate(oldObject.Spec.Image, aerospikeCluster.Spec.Image); err != nil {
+	if err := validateImageUpdate(oldObject.Spec.Image, oldObject.Status.Image, &aerospikeCluster.Spec); err != nil {
+		return warnings, err
+	}
+
+	if err := validateEnforceFIPSUpdate(&oldObject.Spec, &aerospikeCluster.Spec); err != nil {
 		return warnings, err
 	}
 
@@ -552,6 +556,11 @@ func validate(aslog logr.Logger, cluster *asdbv1.AerospikeCluster) (admission.Wa
 		return warnings, err
 	}
 
+	err = validateEnforceFIPS(&cluster.Spec)
+	if err != nil {
+		return warnings, err
+	}
+
 	// Validate MaxUnavailable for PodDisruptionBudget.
 	// Must run after validateAerospikeConfig so that replication-factor values have
 	// already been schema-validated (e.g. zero or negative RF is caught first).
@@ -643,13 +652,73 @@ func validateAccessControlUpdate(
 	return validateUsersAuthModeUpdate(oldUsers, newUsers)
 }
 
-func validateImageUpdate(oldImage, newImage string) error {
-	if isEnterprise(oldImage) && asdbv1.IsFederal(newImage) {
+func validateImageUpdate(oldImage, statusImage string, newSpec *asdbv1.AerospikeClusterSpec) error {
+	newImage := newSpec.Image
+
+	// Going back to federal is allowed only while status still has the federal image.
+	// Status is written only at the end of a successful reconcile.
+	// So a federal status image means the federal to enterprise upgrade has not finished.
+	if isEnterprise(oldImage) && asdbv1.IsFederal(newImage) && !asdbv1.IsFederal(statusImage) {
 		return fmt.Errorf("enterprise to federal edition upgrade is not supported")
 	}
 
 	if asdbv1.IsFederal(oldImage) && isEnterprise(newImage) {
-		return fmt.Errorf("federal to enterprise edition upgrade is not supported")
+		return validateFederalToEnterpriseUpdate(newSpec)
+	}
+
+	return nil
+}
+
+// validateFederalToEnterpriseUpdate allows a federal to enterprise image change only to a UBI image
+// with service.enforce-fips set to true. The federal image always runs in FIPS mode.
+// Only the UBI enterprise image can run in FIPS mode.
+func validateFederalToEnterpriseUpdate(newSpec *asdbv1.AerospikeClusterSpec) error {
+	if !asdbv1.IsUBIImage(newSpec.Image) {
+		return fmt.Errorf(
+			"federal to enterprise edition upgrade requires a UBI image (repository name ending in %q)",
+			asdbv1.UBIRepoSuffix,
+		)
+	}
+
+	if !asdbv1.IsFIPSEnforced(newSpec) {
+		return fmt.Errorf(
+			"federal to enterprise edition upgrade is allowed only in FIPS mode: set service.%s to true",
+			asdbv1.ConfKeyEnforceFIPS,
+		)
+	}
+
+	return nil
+}
+
+// validateEnforceFIPS allows service.enforce-fips true only with a UBI enterprise image.
+// Other enterprise images have no FIPS module, so the server would not start.
+// Federal images ignore enforce-fips, so any value is allowed.
+func validateEnforceFIPS(spec *asdbv1.AerospikeClusterSpec) error {
+	if asdbv1.IsFederal(spec.Image) || asdbv1.IsUBIImage(spec.Image) {
+		return nil
+	}
+
+	if asdbv1.IsFIPSEnforced(spec) {
+		return fmt.Errorf(
+			"service.%s can be true only with a UBI enterprise image (repository name ending in %q)",
+			asdbv1.ConfKeyEnforceFIPS, asdbv1.UBIRepoSuffix,
+		)
+	}
+
+	return nil
+}
+
+// validateEnforceFIPSUpdate blocks changes to service.enforce-fips.
+// Federal images ignore enforce-fips, so changes are allowed when the old or new image is federal.
+// The federal to enterprise upgrade needs this, since it sets enforce-fips to true.
+// The rollback to federal needs it too, since federal before 8.2.1 does not accept enforce-fips.
+func validateEnforceFIPSUpdate(oldSpec, newSpec *asdbv1.AerospikeClusterSpec) error {
+	if asdbv1.IsFederal(oldSpec.Image) || asdbv1.IsFederal(newSpec.Image) {
+		return nil
+	}
+
+	if asdbv1.IsFIPSEnforced(oldSpec) != asdbv1.IsFIPSEnforced(newSpec) {
+		return fmt.Errorf("service.%s cannot be updated", asdbv1.ConfKeyEnforceFIPS)
 	}
 
 	return nil
@@ -1338,7 +1407,8 @@ func podsLeavingFirstRack(cluster *asdbv1.AerospikeCluster) int32 {
 	return min(cluster.Spec.RackConfig.GetRevisionUpdateBatchCount(firstRackSize), firstRackSize)
 }
 
-// TODO: FIX
+// validateAccessControl checks the roles and users in spec.aerospikeAccessControl.
+// It also checks that the Enterprise server version supports PKIOnly users.
 func validateAccessControl(_ logr.Logger, cluster *asdbv1.AerospikeCluster) error {
 	if _, err := asdbv1.IsAerospikeAccessControlValid(&cluster.Spec); err != nil {
 		return err
@@ -1439,6 +1509,7 @@ func validateRackConfig(aslog logr.Logger, cluster *asdbv1.AerospikeCluster,
 	rackMap := map[int]bool{}
 	migrateFillDelaySet := sets.Set[uint32]{}
 	advertiseIPv6Set := sets.Set[bool]{}
+	enforceFIPSSet := sets.Set[bool]{}
 
 	var racksBlockedFromRoster int
 
@@ -1529,6 +1600,11 @@ func validateRackConfig(aslog logr.Logger, cluster *asdbv1.AerospikeCluster,
 
 		advertiseIPv6Set.Insert(asdbv1.GetAdvertiseIPv6(&rack.AerospikeConfig))
 
+		// An unset enforce-fips counts as false.
+		serviceConf, _ := rack.AerospikeConfig.Value[asdbv1.ConfKeyService].(map[string]interface{})
+		enforceFIPS, _ := serviceConf[asdbv1.ConfKeyEnforceFIPS].(bool)
+		enforceFIPSSet.Insert(enforceFIPS)
+
 		if asdbv1.GetBool(rack.ForceBlockFromRoster) {
 			racksBlockedFromRoster++
 		}
@@ -1546,6 +1622,10 @@ func validateRackConfig(aslog logr.Logger, cluster *asdbv1.AerospikeCluster,
 	// A mixed value would advertise IPv6 from some nodes only, leaving IPv6 clients a partial cluster.
 	if advertiseIPv6Set.Len() > 1 {
 		return warnings, fmt.Errorf("advertise-ipv6 value should be same across all racks")
+	}
+
+	if enforceFIPSSet.Len() > 1 {
+		return warnings, fmt.Errorf("%s value should be same across all racks", asdbv1.ConfKeyEnforceFIPS)
 	}
 
 	// Validate batch upgrade/restart param
@@ -2621,7 +2701,7 @@ func validateRequiredFileStorageForAerospikeConfig(
 
 // isEnterprise indicates if aerospike image is enterprise
 func isEnterprise(image string) bool {
-	return strings.Contains(strings.ToLower(image), "enterprise")
+	return strings.Contains(asdbv1.GetImageRepoName(image), "enterprise")
 }
 
 func validateImage(spec *asdbv1.AerospikeClusterSpec) error {

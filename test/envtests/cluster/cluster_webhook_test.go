@@ -2838,6 +2838,115 @@ var _ = Describe("AerospikeCluster validation", func() {
 			})
 		})
 
+		Context("spec.image and enforce-fips (edition change)", func() {
+			const (
+				federalImage = testutil.BaseFederalImage + ":8.2.1.0"
+				ubuntuImage  = testutil.BaseEnterpriseImage + ":8.2.1.0"
+				ubiImage     = testutil.BaseEnterpriseImage + "-ubi:8.2.1.0"
+			)
+
+			// setSpec sets the image and service.enforce-fips. An enforce value of false removes the key.
+			setSpec := func(aeroCluster *asdbv1.AerospikeCluster, image string, enforce bool) {
+				aeroCluster.Spec.Image = image
+
+				serviceConf := aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyService].(map[string]interface{})
+				if enforce {
+					serviceConf[asdbv1.ConfKeyEnforceFIPS] = true
+				} else {
+					delete(serviceConf, asdbv1.ConfKeyEnforceFIPS)
+				}
+			}
+
+			// createCluster deploys a PKIOnly cluster with the given spec and returns it from the API.
+			createCluster := func(image string, enforce bool) *asdbv1.AerospikeCluster {
+				GinkgoHelper()
+
+				aeroCluster := testCluster.CreatePKIAuthEnabledCluster(updateValidationClusterNamespacedName, 2)
+				setSpec(aeroCluster, image, enforce)
+				Expect(envtests.K8sClient.Create(ctx, aeroCluster)).To(Succeed())
+
+				current, err := testCluster.GetCluster(envtests.K8sClient, ctx, updateValidationClusterNamespacedName)
+				Expect(err).ToNot(HaveOccurred())
+
+				return current
+			}
+
+			DescribeTable("allows on update",
+				func(oldImage string, oldEnforce bool, newImage string, newEnforce bool) {
+					current := createCluster(oldImage, oldEnforce)
+
+					setSpec(current, newImage, newEnforce)
+					Expect(envtests.K8sClient.Update(ctx, current)).To(Succeed())
+				},
+				Entry("federal to enterprise UBI with enforce-fips", federalImage, false, ubiImage, true),
+				// The federal build ignores enforce-fips, so any change is allowed.
+				Entry("federal, enforce-fips turned on", federalImage, false, federalImage, true),
+				Entry("federal, enforce-fips turned off", federalImage, true, federalImage, false),
+			)
+
+			DescribeTable("rejects on update",
+				func(oldImage string, oldEnforce bool, newImage string, newEnforce bool, msg string) {
+					current := createCluster(oldImage, oldEnforce)
+
+					setSpec(current, newImage, newEnforce)
+					err := envtests.K8sClient.Update(ctx, current)
+					Expect(err).To(HaveOccurred())
+					envtests.NewStatusErrorMatcher().
+						WithMessageSubstrings(testutil.WebhookErrorPrefix, msg).
+						Validate(err)
+				},
+				Entry("federal to enterprise UBI without enforce-fips", federalImage, false, ubiImage, false,
+					"federal to enterprise edition upgrade is allowed only in FIPS mode: set service.enforce-fips to true"),
+				Entry("federal to enterprise non-UBI", federalImage, false, ubuntuImage, false,
+					"federal to enterprise edition upgrade requires a UBI image"),
+				Entry("enterprise UBI to non-UBI with enforce-fips", ubiImage, true, ubuntuImage, true,
+					"service.enforce-fips can be true only with a UBI enterprise image"),
+				Entry("enterprise to federal", ubiImage, true, federalImage, true,
+					"enterprise to federal edition upgrade is not supported"),
+				// enforce-fips is immutable on an enterprise cluster.
+				Entry("enterprise UBI, enforce-fips turned on", ubiImage, false, ubiImage, true,
+					"service.enforce-fips cannot be updated"),
+				Entry("enterprise UBI, enforce-fips turned off", ubiImage, true, ubiImage, false,
+					"service.enforce-fips cannot be updated"),
+				// The word federal in the registry name does not make it a federal image.
+				Entry("enterprise UBI from a registry named federal, enforce-fips turned off",
+					"registry.federal.example.gov/"+ubiImage, true, "registry.federal.example.gov/"+ubiImage, false,
+					"service.enforce-fips cannot be updated"),
+			)
+
+			// Going back to federal is allowed only while status still has the federal image,
+			// meaning the federal to enterprise upgrade has not finished.
+			DescribeTable("rollback from enterprise UBI to federal",
+				func(statusImage string, newEnforce bool, msg string) {
+					current := createCluster(ubiImage, true)
+
+					current.Status.Image = statusImage
+					Expect(envtests.K8sClient.Status().Update(ctx, current)).To(Succeed())
+
+					current, err := testCluster.GetCluster(envtests.K8sClient, ctx, updateValidationClusterNamespacedName)
+					Expect(err).ToNot(HaveOccurred())
+
+					setSpec(current, federalImage, newEnforce)
+					err = envtests.K8sClient.Update(ctx, current)
+
+					if msg == "" {
+						Expect(err).ToNot(HaveOccurred())
+						return
+					}
+
+					Expect(err).To(HaveOccurred())
+					envtests.NewStatusErrorMatcher().
+						WithMessageSubstrings(testutil.WebhookErrorPrefix, msg).
+						Validate(err)
+				},
+				Entry("allowed while status is federal, enforce-fips kept", federalImage, true, ""),
+				// Federal before 8.2.1 does not accept enforce-fips, so the rollback may remove it.
+				Entry("allowed while status is federal, enforce-fips removed", federalImage, false, ""),
+				Entry("rejected once status is enterprise", ubiImage, true,
+					"enterprise to federal edition upgrade is not supported"),
+			)
+		})
+
 		Context("spec.size", func() {
 			BeforeEach(func() {
 				aeroCluster := testCluster.CreateDummyAerospikeCluster(updateValidationClusterNamespacedName, 3)
