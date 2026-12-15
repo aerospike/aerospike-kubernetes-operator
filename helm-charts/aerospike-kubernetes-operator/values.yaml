@@ -126,6 +126,22 @@ aerospikeKubernetesInitNameTag: "aerospike-kubernetes-init:2.6.0-dev2" # @schema
 # of the same major exists.
 allowUnvalidatedAerospikeVersions: false # @schema type: [boolean, string, "null"]
 
+# Example:
+# schemaImages:
+#   - repository: aerospike/aerospike-config-schema
+#     tag: 8.3.0.0-17-gcac8d417d
+#
+# @schema type: [array, "null"]; item: object; itemRequired: [repository, tag]
+# @schema itemProperties: {repository: {type: string, minLength: 1}, tag: {type: [string, number], minLength: 1}, pullPolicy: {type: [string, "null"]}}
+# -- Config schema images, one per Aerospike server build, typically a dev build. Each
+# runs as an init container that copies the build's schema files from
+# /opt/aerospike/schema/ into a volume the operator reads at startup, so changing this
+# list restarts the operator. A schema applies only to the server build named in its
+# file name: a cluster whose server image tag carries that build, such as
+# 8.3.0.0-17-gcac8d417d, is validated against it. Images from a private registry need
+# imagePullSecrets.
+schemaImages: []
+
 # -- Resources - limits / requests
 resources: # @schema hidden
   limits:
@@ -149,6 +165,24 @@ affinity: {} # @schema hidden
 # @schema anyOf: [{type: [object, "null"]}, {type: array}]
 # -- Extra environment variables that will be passed into the operator pods
 extraEnv: {}
+
+# Example, config schemas from a ConfigMap whose keys are named like the files of a config
+# schema image, such as aerospike_config_schema_8.3.0.0-17-gcac8d417d_legacy.json, with
+# extraEnv AEROSPIKE_CONFIG_SCHEMA_DIR set to the mount path:
+# extraVolumes:
+#   - name: dev-schemas
+#     configMap:
+#       name: aerospike-dev-schemas
+# extraVolumeMounts:
+#   - name: dev-schemas
+#     mountPath: /etc/aerospike/dev-schemas
+#     readOnly: true
+#
+# -- Extra volumes to add to the operator pods
+extraVolumes: [] # @schema type: [array, "null"]; item: object
+
+# -- Extra volume mounts to add to the operator container
+extraVolumeMounts: [] # @schema type: [array, "null"]; item: object
 
 # -- Node selector
 nodeSelector: {} # @schema hidden

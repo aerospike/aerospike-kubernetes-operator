@@ -443,7 +443,7 @@ func validateVersionChange(oldObject, newObject *asdbv1.AerospikeCluster) error 
 		return err
 	}
 
-	incoming := configschema.Resolve(incomingVersion, newObject.Spec.ValidationPolicy)
+	incoming := configschema.Resolve(newObject.Spec.Image, incomingVersion, newObject.Spec.ValidationPolicy)
 
 	// The outgoing version may fall back if either the new or the old spec allows it.
 	// The old spec counts because that version was admitted under it, so one update
@@ -453,11 +453,12 @@ func validateVersionChange(oldObject, newObject *asdbv1.AerospikeCluster) error 
 		outgoingPolicy = oldObject.Spec.ValidationPolicy
 	}
 
-	outgoing := configschema.Resolve(outgoingVersion, outgoingPolicy)
+	outgoing := configschema.Resolve(oldObject.Spec.Image, outgoingVersion, outgoingPolicy)
 
 	// The lib's upgrade check needs a config schema for both versions, so it is skipped
 	// when either version runs without one. Otherwise each version is passed as resolved:
-	//   - unchanged, and the lib rejects it as before if it has no schema for it, or
+	//   - unchanged, and the lib rejects it as before if it has no schema for it,
+	//   - as the server build, when a config schema image provides its schema, or
 	//   - as the fallback schema's version.
 	// Passing the fallback's version gives the same result as the real one: a fallback
 	// stays within the major version, and the lib's upgrade-jump rules only concern
@@ -478,9 +479,11 @@ func validateVersionChange(oldObject, newObject *asdbv1.AerospikeCluster) error 
 func resolveConfigSchema(
 	cluster *asdbv1.AerospikeCluster, version string,
 ) (configschema.SchemaResolution, admission.Warnings) {
-	schema := configschema.Resolve(version, cluster.Spec.ValidationPolicy)
+	schema := configschema.Resolve(cluster.Spec.Image, version, cluster.Spec.ValidationPolicy)
 
 	switch {
+	case schema.FromImage:
+		return schema, admission.Warnings{configschema.ImageSchemaWarning(schema.SchemaVersion)}
 	case schema.Skip:
 		return schema, admission.Warnings{fmt.Sprintf(
 			"aerospike server version %s has no config schema; aerospikeConfig is not validated and "+
@@ -1727,13 +1730,22 @@ func cgroupMemTrackingWarning(version string, conf map[string]interface{}) admis
 
 // validateUnknownPreviewFeature handles a spec.previewFeatures name that is not in
 // asdbv1.PreviewFeatureVersions, on a cluster that runs the server version; schema is how
-// that version's config is checked. The name is admitted, with the returned warning, only
-// when the version runs without a config schema. A cluster whose config is validated,
-// against the version's own schema or a fallback one, gets no relaxation, so an unknown
-// name is rejected.
+// that version's config is checked. The name is admitted, with the returned warning, when
+// the version runs without a config schema or a config schema image provides the schema
+// of its build, since such a build can bring preview features this operator does not
+// know. A cluster validated against a built-in or a fallback schema gets no relaxation,
+// so an unknown name is rejected.
 func validateUnknownPreviewFeature(
 	name, version string, schema configschema.SchemaResolution,
 ) (warning string, err error) {
+	if schema.FromImage {
+		return fmt.Sprintf(
+			"preview feature %q is not known to this operator; passing it to the server unchecked because "+
+				"server build %s is validated against the config schema from its config schema image",
+			name, schema.SchemaVersion,
+		), nil
+	}
+
 	if schema.Skip {
 		return fmt.Sprintf(
 			"preview feature %q is not known to this operator; passing it to the server unchecked because "+
@@ -1761,7 +1773,8 @@ func validateUnknownPreviewFeature(
 }
 
 // validatePreviewFeatures validates spec.previewFeatures: rejects unknown names unless the
-// operator runs the version unvalidated, checks server version compatibility, cross-checks
+// operator runs the version unvalidated or a config schema image provides its schema,
+// checks server version compatibility, cross-checks
 // with aerospikeConfig fields that require opt-in, and warns when a feature has graduated
 // to GA.
 func validatePreviewFeatures(

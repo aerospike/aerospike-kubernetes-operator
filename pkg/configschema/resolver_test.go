@@ -12,6 +12,16 @@ func fallbackPolicy() *asdbv1.ValidationPolicySpec {
 	return &asdbv1.ValidationPolicySpec{AllowConfigSchemaFallback: true}
 }
 
+// serverImage returns a server image whose tag is version.
+func serverImage(version string) string {
+	return "aerospike/aerospike-server-enterprise:" + version
+}
+
+// resolveTag resolves a cluster whose server image tag is version.
+func resolveTag(version string, policy *asdbv1.ValidationPolicySpec) SchemaResolution {
+	return Resolve(serverImage(version), version, policy)
+}
+
 func testSchemaMap(versions ...string) SchemaMap {
 	m := make(SchemaMap, len(versions))
 	for _, v := range versions {
@@ -92,11 +102,11 @@ func TestResolverResolve(t *testing.T) {
 		{name: "invalid version", version: "8.1", fallback: true, unvalidated: true, want: unchanged("8.1")},
 	}
 
-	resolver := NewResolver(schemas)
+	resolver := NewResolver(schemas, nil)
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := resolver.Resolve(tc.version, tc.fallback, tc.unvalidated); got != tc.want {
+			if got := resolver.Resolve(serverImage(tc.version), tc.version, tc.fallback, tc.unvalidated); got != tc.want {
 				t.Fatalf("Resolve(%q) = %+v, want %+v", tc.version, got, tc.want)
 			}
 		})
@@ -125,24 +135,24 @@ func TestResolveWithoutResolver(t *testing.T) {
 	t.Cleanup(func() { SetResolver(prev) })
 	t.Setenv(asdbv1.AllowUnvalidatedVersionsEnvVar, "true")
 
-	if got := Resolve("8.9.9.9", fallbackPolicy()); got != (SchemaResolution{SchemaVersion: "8.9.9.9"}) {
+	if got := resolveTag("8.9.9.9", fallbackPolicy()); got != (SchemaResolution{SchemaVersion: "8.9.9.9"}) {
 		t.Fatalf("Resolve without a resolver = %+v, want the version unchanged", got)
 	}
 }
 
 func TestResolveUsesInstalledResolver(t *testing.T) {
-	prev := SetResolver(NewResolver(testSchemaMap("8.1.2")))
+	prev := SetResolver(NewResolver(testSchemaMap("8.1.2"), nil))
 
 	t.Cleanup(func() { SetResolver(prev) })
 	t.Setenv(asdbv1.AllowUnvalidatedVersionsEnvVar, "")
 
-	if got := Resolve("8.1.3.0", fallbackPolicy()); got != (SchemaResolution{SchemaVersion: "8.1.2", FellBack: true}) {
+	if got := resolveTag("8.1.3.0", fallbackPolicy()); got != (SchemaResolution{SchemaVersion: "8.1.2", FellBack: true}) {
 		t.Fatalf("Resolve = %+v, want a fallback to 8.1.2", got)
 	}
 
-	SetResolver(NewResolver(testSchemaMap("8.1.2", "8.1.3")))
+	SetResolver(NewResolver(testSchemaMap("8.1.2", "8.1.3"), nil))
 
-	if got := Resolve("8.1.3.0", fallbackPolicy()); got != (SchemaResolution{SchemaVersion: "8.1.3.0"}) {
+	if got := resolveTag("8.1.3.0", fallbackPolicy()); got != (SchemaResolution{SchemaVersion: "8.1.3.0"}) {
 		t.Fatalf("Resolve after the swap = %+v, want the version unchanged", got)
 	}
 }
@@ -150,7 +160,7 @@ func TestResolveUsesInstalledResolver(t *testing.T) {
 // Resolve reads both switches itself: the policy's fallback field and the operator's
 // setting for versions without a schema.
 func TestResolveReadsPolicyAndOperatorSetting(t *testing.T) {
-	prev := SetResolver(NewResolver(testSchemaMap("8.1.2")))
+	prev := SetResolver(NewResolver(testSchemaMap("8.1.2"), nil))
 
 	t.Cleanup(func() { SetResolver(prev) })
 
@@ -158,17 +168,135 @@ func TestResolveReadsPolicyAndOperatorSetting(t *testing.T) {
 
 	t.Setenv(asdbv1.AllowUnvalidatedVersionsEnvVar, "")
 
-	if got := Resolve(version, nil); got != (SchemaResolution{SchemaVersion: version}) {
+	if got := resolveTag(version, nil); got != (SchemaResolution{SchemaVersion: version}) {
 		t.Fatalf("Resolve with nothing allowed = %+v, want the version unchanged", got)
 	}
 
-	if got := Resolve(version, fallbackPolicy()); got != (SchemaResolution{SchemaVersion: "8.1.2", FellBack: true}) {
+	if got := resolveTag(version, fallbackPolicy()); got != (SchemaResolution{SchemaVersion: "8.1.2", FellBack: true}) {
 		t.Fatalf("Resolve with the fallback allowed = %+v, want a fallback to 8.1.2", got)
 	}
 
 	t.Setenv(asdbv1.AllowUnvalidatedVersionsEnvVar, "true")
 
-	if got := Resolve(version, nil); got != (SchemaResolution{Skip: true}) {
+	if got := resolveTag(version, nil); got != (SchemaResolution{Skip: true}) {
 		t.Fatalf("Resolve with the operator setting on = %+v, want a skip", got)
+	}
+}
+
+func TestImageBuild(t *testing.T) {
+	tests := []struct {
+		image, version, want string
+	}{
+		// Server CI's dev image tag: <branch>-<build>_<timestamp>.
+		{
+			image: "artifact.aerospike.io/database-docker-dev-local/aerospike-server:" +
+				"SERVER-123-x-8.3.0.0-17-gcac8d417d_20261215T101010Z",
+			version: "8.3.0.0", want: "8.3.0.0-17-gcac8d417d",
+		},
+		// A release line's build: <build>_<timestamp>.
+		{image: "aerospike-server:8.3.0.0-88_20261215T101010Z", version: "8.3.0.0", want: "8.3.0.0-88"},
+		{
+			image:   "aerospike/aerospike-server-enterprise:8.3.0.0-17-gcac8d417d",
+			version: "8.3.0.0", want: "8.3.0.0-17-gcac8d417d",
+		},
+		// Release tags, with and without a Docker Hub revision.
+		{image: "aerospike/aerospike-server-enterprise:8.2.1.1", version: "8.2.1.1", want: "8.2.1.1"},
+		{image: "aerospike/aerospike-server-enterprise:8.2.1.1_1", version: "8.2.1.1", want: "8.2.1.1"},
+		// A branch name that holds the same version: the last one is the build.
+		{
+			image:   "aerospike-server:preview-8.3.0.0-redis-8.3.0.0-5-gaaaaaaa_20261215T101010Z",
+			version: "8.3.0.0", want: "8.3.0.0-5-gaaaaaaa",
+		},
+		{image: "aerospike-server:8.3.0.0", version: "", want: ""},
+		{image: "aerospike-server:latest", version: "8.3.0.0", want: ""},
+	}
+
+	for _, tc := range tests {
+		if got := ImageBuild(tc.image, tc.version); got != tc.want {
+			t.Errorf("ImageBuild(%q, %q) = %q, want %q", tc.image, tc.version, got, tc.want)
+		}
+	}
+}
+
+// A config schema image's schema applies to its own build only. Every other build goes
+// through the built-in schema, the fallback and the operator setting, exactly as without
+// images: no other build's image stands in.
+func TestResolverImageBuilds(t *testing.T) {
+	resolver := NewResolver(
+		testSchemaMap("8.1.2", "8.2.0", "8.2.1"),
+		[]string{"8.2.1.0-97-gd676a6e0e", "8.3.0.0-17-gaaaaaaa", "8.3.0.0-42-gbbbbbbb", "8.3.1.0"},
+	)
+
+	fromImage := func(build string) SchemaResolution {
+		return SchemaResolution{SchemaVersion: build, FromImage: true}
+	}
+
+	tests := []struct {
+		name        string
+		tag         string
+		version     string
+		want        SchemaResolution
+		fallback    bool
+		unvalidated bool
+	}{
+		{
+			name: "dev build with its own image", tag: "8.3.0.0-17-gaaaaaaa", version: "8.3.0.0",
+			want: fromImage("8.3.0.0-17-gaaaaaaa"),
+		},
+		{
+			name: "second build of the same version with its own image", tag: "8.3.0.0-42-gbbbbbbb", version: "8.3.0.0",
+			want: fromImage("8.3.0.0-42-gbbbbbbb"),
+		},
+		{
+			name: "CI tag of a build with an image", tag: "SERVER-1-8.3.0.0-42-gbbbbbbb_20261215T101010Z", version: "8.3.0.0",
+			want: fromImage("8.3.0.0-42-gbbbbbbb"),
+		},
+		{
+			name: "image wins over the built-in schema for its own build", tag: "8.2.1.0-97-gd676a6e0e", version: "8.2.1.0",
+			want: fromImage("8.2.1.0-97-gd676a6e0e"),
+		},
+		{
+			name: "other builds of a built-in minor keep the built-in schema", tag: "8.2.1.1", version: "8.2.1.1",
+			want: SchemaResolution{SchemaVersion: "8.2.1.1"},
+		},
+		{
+			name: "build without an image is left to the lib", tag: "8.3.0.0-50-gccccccc", version: "8.3.0.0",
+			want: SchemaResolution{SchemaVersion: "8.3.0.0"},
+		},
+		{
+			name: "mutable tag without a build is left to the lib", tag: "8.3.0.0", version: "8.3.0.0",
+			want: SchemaResolution{SchemaVersion: "8.3.0.0"},
+		},
+		{
+			name: "fallback never reaches an image build", tag: "8.3.0.0-50-gccccccc", version: "8.3.0.0",
+			fallback: true, want: SchemaResolution{SchemaVersion: "8.3.0.0"},
+		},
+		{
+			name: "fallback to a built-in schema for a build without an image", tag: "8.2.2.0-3-gddddddd", version: "8.2.2.0",
+			fallback: true, want: SchemaResolution{SchemaVersion: "8.2.1", FellBack: true},
+		},
+		{
+			name: "operator setting skips a build without an image", tag: "8.3.0.0-50-gccccccc", version: "8.3.0.0",
+			unvalidated: true, want: SchemaResolution{Skip: true},
+		},
+		// An image for the bare build 8.3.1.0 must not reach the build 8.3.1.0-5, whose
+		// version is spelled the same: the lib is given the a.b.c instead.
+		{
+			name: "bare image build does not stand in for another build", tag: "8.3.1.0-5-geeeeeee", version: "8.3.1.0",
+			want: SchemaResolution{SchemaVersion: "8.3.1"},
+		},
+		{
+			name: "bare image build applies to its own tag", tag: "8.3.1.0", version: "8.3.1.0",
+			want: fromImage("8.3.1.0"),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := resolver.Resolve(serverImage(tc.tag), tc.version, tc.fallback, tc.unvalidated)
+			if got != tc.want {
+				t.Fatalf("Resolve(%q) = %+v, want %+v", tc.tag, got, tc.want)
+			}
+		})
 	}
 }

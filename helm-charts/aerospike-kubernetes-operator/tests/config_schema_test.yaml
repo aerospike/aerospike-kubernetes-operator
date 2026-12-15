@@ -1,4 +1,4 @@
-suite: server versions without a config schema
+suite: server versions without a built-in config schema
 
 templates:
   - templates/aerospike-operator-controller-manager-deployment.yaml
@@ -25,3 +25,131 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "at '/allowUnvalidatedAerospikeVersions'"
+
+  # -- schemaImages --
+  - it: adds no init container, volume or schema directory by default
+    asserts:
+      - notExists:
+          path: spec.template.spec.initContainers
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: config-schemas
+            emptyDir: {}
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name == "AEROSPIKE_CONFIG_SCHEMA_DIR")]
+
+  - it: copies the schema files of a config schema image into a volume the operator reads
+    set:
+      schemaImages:
+        - repository: aerospike/aerospike-config-schema
+          tag: 8.3.0.0-17-gcac8d417d
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0]
+          value:
+            name: config-schema-0
+            image: aerospike/aerospike-config-schema:8.3.0.0-17-gcac8d417d
+            command:
+              - cp
+              - -r
+              - /opt/aerospike/schema/.
+              - /etc/aerospike/schemas/
+            volumeMounts:
+              - mountPath: /etc/aerospike/schemas
+                name: config-schemas
+            securityContext:
+              allowPrivilegeEscalation: false
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: config-schemas
+            emptyDir: {}
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            mountPath: /etc/aerospike/schemas
+            name: config-schemas
+            readOnly: true
+      - equal:
+          path: spec.template.spec.containers[0].env[?(@.name == "AEROSPIKE_CONFIG_SCHEMA_DIR")].value
+          value: /etc/aerospike/schemas
+
+  # Each image's files are named after its build, so images of two builds of one server
+  # version share the volume without overwriting each other.
+  - it: adds one init container per schema image, all copying into the same volume
+    set:
+      schemaImages:
+        - repository: aerospike/aerospike-config-schema
+          tag: 8.3.0.0-17-gaaaaaaa
+        - repository: aerospike/aerospike-config-schema
+          tag: 8.3.0.0-42-gbbbbbbb
+          pullPolicy: Always
+    asserts:
+      - lengthEqual:
+          path: spec.template.spec.initContainers
+          count: 2
+      - equal:
+          path: spec.template.spec.initContainers[1].name
+          value: config-schema-1
+      - equal:
+          path: spec.template.spec.initContainers[1].image
+          value: aerospike/aerospike-config-schema:8.3.0.0-42-gbbbbbbb
+      - equal:
+          path: spec.template.spec.initContainers[1].command[3]
+          value: /etc/aerospike/schemas/
+      - equal:
+          path: spec.template.spec.initContainers[1].imagePullPolicy
+          value: Always
+
+  # The build comes from the file names, so the tag can be anything, such as a
+  # per-architecture test tag.
+  - it: accepts any image tag
+    set:
+      schemaImages:
+        - repository: aerospike/aerospike-config-schema
+          tag: 8.3.0.0-17-gcac8d417d-amd64
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].image
+          value: aerospike/aerospike-config-schema:8.3.0.0-17-gcac8d417d-amd64
+
+  - it: rejects a schema image without a tag
+    set:
+      schemaImages:
+        - repository: aerospike/aerospike-config-schema
+    asserts:
+      - failedTemplate:
+          errorPattern: "at '/schemaImages/0'"
+
+  # -- schemas without an init container, for example on OLM-like setups --
+  - it: reads schemas from a ConfigMap mounted through extraVolumes
+    set:
+      extraVolumes:
+        - name: dev-schemas
+          configMap:
+            name: aerospike-dev-schemas
+      extraVolumeMounts:
+        - name: dev-schemas
+          mountPath: /etc/aerospike/dev-schemas
+          readOnly: true
+      extraEnv:
+        AEROSPIKE_CONFIG_SCHEMA_DIR: /etc/aerospike/dev-schemas
+    asserts:
+      - notExists:
+          path: spec.template.spec.initContainers
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: dev-schemas
+            configMap:
+              name: aerospike-dev-schemas
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: dev-schemas
+            mountPath: /etc/aerospike/dev-schemas
+            readOnly: true
+      - equal:
+          path: spec.template.spec.containers[0].env[?(@.name == "AEROSPIKE_CONFIG_SCHEMA_DIR")].value
+          value: /etc/aerospike/dev-schemas

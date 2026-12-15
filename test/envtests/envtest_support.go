@@ -75,9 +75,9 @@ func SetupTestEnv() {
 	projectRoot, err := testutil.GetGitRepoRootPath()
 	Expect(err).NotTo(HaveOccurred(), "must run from git repo root")
 
-	// Same init as the operator: embedded schemas and the version resolver.
+	// Same init as the operator: embedded schemas, the version resolver, fallback off.
 	testLog := zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(false))
-	Expect(configschema.Init(testLog)).To(Succeed(), "Failed to load config schemas for tests")
+	Expect(configschema.Init(testLog, configschema.Options{})).To(Succeed(), "Failed to load config schemas for tests")
 
 	By("Bootstrapping test environment")
 

@@ -1,0 +1,56 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Development overlay for testing an Aerospike server dev build without an operator
+# release. It deploys the operator like config/default and adds the build's config schema
+# image as an init container, which copies the build's schema files into a volume the
+# operator reads at startup.
+#
+# The schema applies only to the build named in its file names, such as
+# aerospike_config_schema_8.3.0.0-17-gcac8d417d_legacy.json: an AerospikeCluster whose
+# server image tag carries that build is validated against it, and may use a
+# spec.previewFeatures name this operator does not know. Set the image before deploying:
+#   sed -i.bak 's/SCHEMA_IMAGE_TAG/8.3.0.0-17-gcac8d417d/g' config/overlays/dev-schema/kustomization.yaml
+#
+# To move a cluster from one build to another, add an init container for the second
+# build's image next to the first, so both schemas are loaded while the cluster upgrades.
+resources:
+  - ../../default
+
+patches:
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+    patch: |-
+      - op: add
+        path: /spec/template/spec/initContainers
+        value:
+          - name: config-schema-0
+            image: aerospike/aerospike-config-schema:SCHEMA_IMAGE_TAG
+            command:
+              - cp
+              - -r
+              - /opt/aerospike/schema/.
+              - /etc/aerospike/schemas/
+            volumeMounts:
+              - name: config-schemas
+                mountPath: /etc/aerospike/schemas
+            securityContext:
+              allowPrivilegeEscalation: false
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value:
+          name: config-schemas
+          emptyDir: {}
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts/-
+        value:
+          name: config-schemas
+          mountPath: /etc/aerospike/schemas
+          readOnly: true
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: AEROSPIKE_CONFIG_SCHEMA_DIR
+          value: /etc/aerospike/schemas

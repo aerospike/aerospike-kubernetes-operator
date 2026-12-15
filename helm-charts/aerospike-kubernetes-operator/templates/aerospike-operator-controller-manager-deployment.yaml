@@ -1,5 +1,6 @@
 # Operator
 {{ include "validateDeprecateFields" . }}
+{{- $schemaDir := "/etc/aerospike/schemas" }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -39,6 +40,30 @@ spec:
       {{- end }}
       {{- with .Values.podSecurityContext }}
       securityContext: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.schemaImages }}
+      # Each config schema image holds the config schemas of one server build, in files named
+      # after the build. Its init container copies them into the shared volume, which the
+      # operator reads once at startup.
+      initContainers:
+      {{- range $i, $img := . }}
+      - name: config-schema-{{ $i }}
+        image: {{ $img.repository }}:{{ $img.tag }}
+        {{- with $img.pullPolicy }}
+        imagePullPolicy: {{ . }}
+        {{- end }}
+        command:
+        - cp
+        - -r
+        - /opt/aerospike/schema/.
+        - {{ $schemaDir }}/
+        volumeMounts:
+        - mountPath: {{ $schemaDir }}
+          name: config-schemas
+        {{- with $.Values.securityContext }}
+        securityContext: {{- toYaml . | nindent 10 }}
+        {{- end }}
+      {{- end }}
       {{- end }}
       containers:
       - name: manager
@@ -81,6 +106,10 @@ spec:
           value: {{ .Values.aerospikeKubernetesInitNameTag | quote }}
         - name: ALLOW_UNVALIDATED_AEROSPIKE_VERSIONS
           value: {{ .Values.allowUnvalidatedAerospikeVersions | quote }}
+        {{- if .Values.schemaImages }}
+        - name: AEROSPIKE_CONFIG_SCHEMA_DIR
+          value: {{ $schemaDir }}
+        {{- end }}
         {{- if .Values.extraEnv }}
         {{- range $key, $value := .Values.extraEnv }}
         - name: "{{ $key }}"
@@ -100,6 +129,14 @@ spec:
         - mountPath: /tmp/k8s-metrics-server/metrics-certs
           name: metrics-certs
           readOnly: true
+        {{- end }}
+        {{- if .Values.schemaImages }}
+        - mountPath: {{ $schemaDir }}
+          name: config-schemas
+          readOnly: true
+        {{- end }}
+        {{- with .Values.extraVolumeMounts }}
+        {{- toYaml . | nindent 8 }}
         {{- end }}
         {{- with .Values.resources }}
         resources: {{- toYaml . | nindent 10 }}
@@ -126,7 +163,6 @@ spec:
           successThreshold: {{ .Values.readinessProbe.successThreshold }}
           failureThreshold: {{ .Values.readinessProbe.failureThreshold }}
       volumes:
-        # TODO: Make adding volumes configurable.
         - name: webhook-certs
           secret:
             defaultMode: 420
@@ -143,4 +179,11 @@ spec:
               path: tls.crt
             - key: tls.key
               path: tls.key
+        {{- end }}
+        {{- if .Values.schemaImages }}
+        - name: config-schemas
+          emptyDir: {}
+        {{- end }}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
         {{- end }}

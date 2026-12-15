@@ -243,3 +243,80 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "at '/extraEnv': 'anyOf' failed"
+
+  # -- extraVolumes / extraVolumeMounts --
+  - it: adds no extra volumes or mounts by default
+    asserts:
+      - lengthEqual:
+          path: spec.template.spec.volumes
+          count: 1
+      - lengthEqual:
+          path: spec.template.spec.containers[0].volumeMounts
+          count: 1
+
+  - it: appends extraVolumes and extraVolumeMounts after the chart's own
+    set:
+      extraVolumes:
+        - name: extra-config
+          configMap:
+            name: my-config
+        - name: scratch
+          emptyDir: {}
+      extraVolumeMounts:
+        - name: extra-config
+          mountPath: /etc/extra
+          readOnly: true
+        - name: scratch
+          mountPath: /scratch
+    asserts:
+      - equal:
+          path: spec.template.spec.volumes[0].name
+          value: webhook-certs
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: extra-config
+            configMap:
+              name: my-config
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: scratch
+            emptyDir: {}
+      - equal:
+          path: spec.template.spec.containers[0].volumeMounts[0].name
+          value: webhook-certs
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: extra-config
+            mountPath: /etc/extra
+            readOnly: true
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: scratch
+            mountPath: /scratch
+
+  - it: accepts null extraVolumes and extraVolumeMounts
+    set:
+      extraVolumes: null
+      extraVolumeMounts: null
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: rejects extraVolumes that is not a list
+    set:
+      extraVolumes:
+        name: extra-config
+    asserts:
+      - failedTemplate:
+          errorPattern: "at '/extraVolumes'"
+
+  - it: rejects an extraVolumeMounts entry that is not an object
+    set:
+      extraVolumeMounts:
+        - /etc/extra
+    asserts:
+      - failedTemplate:
+          errorPattern: "at '/extraVolumeMounts/0'"

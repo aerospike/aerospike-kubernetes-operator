@@ -1765,8 +1765,9 @@ func (r *SingleClusterReconciler) getConfigMap(ctx context.Context, rackIdentifi
 
 // configDiff compares the rack's aerospikeConfig in the spec with the config last applied
 // to the pod. It returns the parameters that differ and the version of the config schema
-// used to compare them. The schema is the one the webhook validated against, and two
-// cases are logged:
+// used to compare them. The schema is the one the webhook validated against, picked from
+// the pod's own server image, so during an upgrade between two builds that config schema
+// images provide, each pod is compared with its own build's schema. Two cases are logged:
 //   - On a fallback, which the cluster's validation policy has to allow, defaults and
 //     dynamic flags come from a lower version's schema.
 //   - A pod whose server version runs without a schema, which the operator has to allow,
@@ -1785,7 +1786,7 @@ func (r *SingleClusterReconciler) configDiff(rackState *RackState, pod *corev1.P
 		return nil, "", err
 	}
 
-	schema := configschema.Resolve(version, r.aeroCluster.Spec.ValidationPolicy)
+	schema := configschema.Resolve(serverContainer.Image, version, r.aeroCluster.Spec.ValidationPolicy)
 
 	switch {
 	case schema.Skip:

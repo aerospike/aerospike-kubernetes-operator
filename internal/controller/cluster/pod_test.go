@@ -532,7 +532,7 @@ namespace dev {
 func TestConfigDiffSchema(t *testing.T) {
 	allowFallback := &asdbv1.ValidationPolicySpec{AllowConfigSchemaFallback: true}
 
-	prev := configschema.SetResolver(configschema.NewResolver(configschema.SchemaMap{"8.2.0": "{}"}))
+	prev := configschema.SetResolver(configschema.NewResolver(configschema.SchemaMap{"8.2.0": "{}"}, nil))
 
 	t.Cleanup(func() { configschema.SetResolver(prev) })
 
