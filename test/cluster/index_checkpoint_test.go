@@ -444,20 +444,28 @@ func applyAndExpectCheckpoint(
 
 	Expect(updateClusterWithNoWait(k8sClient, ctx, aeroCluster)).ToNot(HaveOccurred())
 
-	expectCheckpoint(aeroCluster, nil, wantNamespaces)
+	parked := expectCheckpoint(aeroCluster, nil, wantNamespaces)
 
 	Expect(waitForAerospikeCluster(
 		k8sClient, ctx, aeroCluster, int(aeroCluster.Spec.Size), retryInterval,
 		getTimeout(aeroCluster.Spec.Size),
 		[]asdbv1.AerospikeClusterPhase{asdbv1.AerospikeClusterCompleted},
 	)).ToNot(HaveOccurred())
+
+	// The server deletes checkpoint files once it has loaded them. Files only: the PVC root
+	// can hold lost+found and empty per-namespace directories.
+	Eventually(func() error {
+		return execInPodContainer(parked.Namespace, parked.Name, asdbv1.AerospikeServerContainerName,
+			[]string{"sh", "-c", "test -z \"$(find " + ckptPath + " -type f ! -path '*/lost+found/*' -print -quit)\""})
+	}, 2*time.Minute, 5*time.Second).ToNot(HaveOccurred(),
+		"checkpoint files under %s were not consumed on the restarted Pod %s", ckptPath, parked.Name)
 }
 
-// expectCheckpoint catches a pod while it is still holding its checkpoint park and asserts
-// what the server says it saved.
+// expectCheckpoint catches a pod while its checkpoint is being written or held in the park,
+// asserts what the server says it saved, and returns that pod.
 func expectCheckpoint(
 	aeroCluster *asdbv1.AerospikeCluster, podNames sets.Set[string], wantNamespaces []string,
-) {
+) *corev1.Pod {
 	GinkgoHelper()
 
 	var (
@@ -490,15 +498,32 @@ func expectCheckpoint(
 
 		pkgLog.Info("Checkpoint response resp", "resp", resp, "error", err)
 
-		return err == nil && resp.IsParked
+		if err != nil {
+			return false
+		}
+
+		// Accept the copy as well as the park: the park alone can end before a 2 s poll sees it.
+		if resp.IsParked {
+			return true
+		}
+
+		for _, status := range resp.Namespaces {
+			if status.State == deployment.CheckpointStateCopying && status.FilesTotal > 0 {
+				return true
+			}
+		}
+
+		return false
 	}, 5*time.Minute, 2*time.Second).Should(BeTrue(),
-		"no Pod in %v ever reported an index-checkpoint park that the server confirmed",
+		"no Pod in %v ever reported an index-checkpoint save that the server confirmed",
 		podNames.UnsortedList())
 
 	got := sets.KeySet(resp.Namespaces).UnsortedList()
 	Expect(got).To(ConsistOf(wantNamespaces),
 		"checkpoint-status on parked Pod %s reported %v, expected exactly %v",
 		parked.Name, got, wantNamespaces)
+
+	return parked
 }
 
 // applyAndExpectNoCheckpoint applies an already-mutated spec and asserts that NO pod parks while the rollout runs.

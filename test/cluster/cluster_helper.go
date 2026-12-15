@@ -1900,6 +1900,13 @@ func CheckBulkDataInCluster(
 
 	found := 0
 
+	// Reads go over the external network; the default ~1 s total timeout counts slow reads as missing.
+	// The socket timeout lets a hung attempt retry instead of using up the whole budget.
+	rp := as.NewPolicy()
+	rp.TotalTimeout = 10 * time.Second
+	rp.SocketTimeout = 3 * time.Second
+	rp.MaxRetries = 5
+
 	for i := 0; i < numKeys; i++ {
 		key, keyErr := as.NewKey(namespace, "testset", "testkey"+strconv.Itoa(i))
 		if keyErr != nil {
@@ -1909,7 +1916,7 @@ func CheckBulkDataInCluster(
 		// A read miss surfaces either as an error or as a nil record depending on the
 		// client's policy; both mean "not there", and neither is a test failure on its
 		// own — the caller asserts on the total.
-		record, getErr := asClient.Get(nil, key)
+		record, getErr := asClient.Get(rp, key)
 		if getErr != nil || record == nil {
 			continue
 		}
