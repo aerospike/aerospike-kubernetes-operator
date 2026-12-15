@@ -51,6 +51,10 @@ func crashingSidecar() corev1.Container {
 
 // waitForClusterPhase polls until the cluster reaches one of the given phases
 // or the timeout expires.
+//
+// The timeout allows for the operator's slow path to Error: a restarted pod that isn't up within the
+// 60s post-restart wait is requeued, and a sidecar that isn't ready is rechecked only every 60s, so Error
+// can come up to about 3 minutes after the update.
 func waitForClusterPhase(k8sClient client.Client, ctx goctx.Context, clusterNamespacedName types.NamespacedName,
 	phases ...asdbv1.AerospikeClusterPhase) error {
 	phaseSet := make(map[asdbv1.AerospikeClusterPhase]struct{}, len(phases))
@@ -58,7 +62,7 @@ func waitForClusterPhase(k8sClient client.Client, ctx goctx.Context, clusterName
 		phaseSet[p] = struct{}{}
 	}
 
-	return wait.PollUntilContextTimeout(ctx, retryInterval, 2*time.Minute, true,
+	return wait.PollUntilContextTimeout(ctx, retryInterval, 5*time.Minute, true,
 		func(ctx goctx.Context) (bool, error) {
 			cluster := &asdbv1.AerospikeCluster{}
 			if err := k8sClient.Get(ctx, clusterNamespacedName, cluster); err != nil {
