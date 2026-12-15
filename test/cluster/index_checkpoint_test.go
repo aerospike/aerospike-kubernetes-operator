@@ -166,10 +166,7 @@ var _ = Describe(
 
 			// The opt-in has to change in the same update as the image: a GA server refuses
 			// to start with index-checkpoint in --preview, and the webhook rejects it.
-			// aeroCluster.Spec.Image =  testutil.GetEnterpriseImage(testutil.IndexCheckpointGAServerVersion)
-			// TODO: Remove this when 8.2.1.0 is GA
-			aeroCluster.Spec.Image =
-				"artifact.aerospike.io/database-docker-test-local/aerospike-server-enterprise:8.2.1.0-64_20261123T174538Z"
+			aeroCluster.Spec.Image = testutil.GetEnterpriseImage(testutil.IndexCheckpointGAServerVersion)
 			aeroCluster.Spec.PreviewFeatures = indexCheckpointPreviewFeatures(aeroCluster.Spec.Image)
 
 			applyAndExpectCheckpoint(ctx, aeroCluster, []string{ckptNsName, testNsName})
