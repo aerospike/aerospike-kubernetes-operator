@@ -656,8 +656,10 @@ func validateImageUpdate(oldSpec, newSpec *asdbv1.AerospikeClusterSpec) error {
 	oldImage := oldSpec.Image
 	newImage := newSpec.Image
 
-	// Going back to federal is allowed only from a UBI image with enforce-fips true.
-	// This is the state a federal to enterprise upgrade leaves the cluster in.
+	// Moving to federal is allowed only from a UBI image with enforce-fips true.
+	// A federal to enterprise upgrade leaves the cluster in this state.
+	// So going back to federal works both during that upgrade and after it completes.
+	// A cluster created as UBI with enforce-fips true can also move to federal.
 	// validateEnforceFIPS allows enforce-fips true only on a UBI image, so checking enforce-fips is enough.
 	if isEnterprise(oldImage) && asdbv1.IsFederal(newImage) && !asdbv1.IsFIPSEnforced(oldSpec) {
 		return fmt.Errorf(
