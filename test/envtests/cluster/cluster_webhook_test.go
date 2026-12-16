@@ -2840,7 +2840,8 @@ var _ = Describe("AerospikeCluster validation", func() {
 
 		Context("spec.image and enforce-fips (edition change)", func() {
 			const (
-				federalImage = testutil.BaseFederalImage + ":8.2.1.0"
+				// Federal images are no longer published after LatestFederalServerVersion (8.2.0.0).
+				federalImage = testutil.BaseFederalImage + ":" + testutil.LatestFederalServerVersion
 				ubuntuImage  = testutil.BaseEnterpriseImage + ":8.2.1.0"
 				ubiImage     = testutil.BaseEnterpriseImage + "-ubi:8.2.1.0"
 			)
@@ -2879,12 +2880,7 @@ var _ = Describe("AerospikeCluster validation", func() {
 					Expect(envtests.K8sClient.Update(ctx, current)).To(Succeed())
 				},
 				Entry("federal to enterprise UBI with enforce-fips", federalImage, false, ubiImage, true),
-				// The federal build ignores enforce-fips, so any change is allowed.
-				Entry("federal, enforce-fips turned on", federalImage, false, federalImage, true),
-				Entry("federal, enforce-fips turned off", federalImage, true, federalImage, false),
-				Entry("enterprise UBI with enforce-fips to federal, enforce-fips kept",
-					ubiImage, true, federalImage, true),
-				// Federal before 8.2.1 does not accept enforce-fips, so going back may remove it.
+				// Federal 8.2.0 does not accept enforce-fips, so going back must remove it.
 				Entry("enterprise UBI with enforce-fips to federal, enforce-fips removed",
 					ubiImage, true, federalImage, false),
 			)
@@ -2910,6 +2906,11 @@ var _ = Describe("AerospikeCluster validation", func() {
 					"enterprise to federal edition upgrade is allowed only from a UBI image with service.enforce-fips set to true"),
 				Entry("enterprise non-UBI to federal", ubuntuImage, false, federalImage, false,
 					"enterprise to federal edition upgrade is allowed only from a UBI image with service.enforce-fips set to true"),
+				// The federal 8.2.0 config schema has no enforce-fips.
+				Entry("enterprise UBI with enforce-fips to federal, enforce-fips kept", ubiImage, true, federalImage, true,
+					"Additional property enforce-fips is not allowed"),
+				Entry("federal, enforce-fips turned on", federalImage, false, federalImage, true,
+					"Additional property enforce-fips is not allowed"),
 				// enforce-fips is immutable on an enterprise cluster.
 				Entry("enterprise UBI, enforce-fips turned on", ubiImage, false, ubiImage, true,
 					"service.enforce-fips cannot be updated"),
