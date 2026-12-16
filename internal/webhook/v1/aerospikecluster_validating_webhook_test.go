@@ -18,9 +18,12 @@ package v1
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/utils/ptr"
 
 	asdbv1 "github.com/aerospike/aerospike-kubernetes-operator/v4/api/v1"
 )
@@ -67,6 +70,59 @@ func TestValidateUpdateSkipsUnchangedSpecDuringDeletion(t *testing.T) {
 			_, err := (&AerospikeClusterCustomValidator{}).ValidateUpdate(context.TODO(), oldObj, newObj)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("ValidateUpdate() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestValidateRevisionUpdateBatchSize(t *testing.T) {
+	two := ptr.To(intstr.FromInt32(2))
+
+	tests := []struct {
+		batch     *intstr.IntOrString
+		name      string
+		wantErr   string
+		strategy  asdbv1.RevisionUpdateStrategy
+		revisions []string
+		rf        int
+	}{
+		{name: "unset is not checked", revisions: []string{"v1"}, rf: 1},
+		{name: "ScaleDownFirst on two racks", batch: two, revisions: []string{"v1", "v1"}, rf: 2},
+		{name: "ScaleDownFirst on one rack", batch: two, revisions: []string{"v1"}, rf: 2},
+		{name: "ScaleDownFirst with replication-factor 1", batch: two, revisions: []string{"v1", "v1"}, rf: 1},
+		{
+			name: "ScaleUpFirst on one rack with replication-factor 1", batch: two,
+			strategy: asdbv1.RevisionUpdateScaleUpFirst, revisions: []string{"v1"}, rf: 1,
+		},
+		{
+			name: "ScaleDownFirst with a negative batch", batch: ptr.To(intstr.FromInt32(-1)),
+			revisions: []string{"v1"}, rf: 2,
+			wantErr: "can not use negative spec.rackConfig.revisionUpdate.batchSize",
+		},
+		{
+			name: "ScaleUpFirst above 100 percent", batch: ptr.To(intstr.FromString("150%")),
+			strategy: asdbv1.RevisionUpdateScaleUpFirst, revisions: []string{"v1"}, rf: 1,
+			wantErr: "must not be greater than 100 percent",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cluster := rackRevisionCluster(4, test.revisions, nil, []interface{}{nsConfig("test", test.rf, false)})
+			cluster.Spec.RackConfig.Namespaces = []string{"test"}
+			cluster.Spec.RackConfig.RevisionUpdate = &asdbv1.RevisionUpdate{Strategy: test.strategy, BatchSize: test.batch}
+
+			err := validateRevisionUpdateBatchSize(cluster)
+			if test.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+
+				return
+			}
+
+			if err == nil || !strings.Contains(err.Error(), test.wantErr) {
+				t.Fatalf("got %v, want an error containing %q", err, test.wantErr)
 			}
 		})
 	}

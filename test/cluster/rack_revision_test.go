@@ -98,6 +98,30 @@ var _ = Describe(
 							},
 						)
 
+						// A single rack has no copy in another rack, and a batch of replication-factor
+						// pods can hold every copy of some records, so only the migration wait before
+						// each batch is removed keeps the data.
+						DescribeTable(
+							"Should keep every record on a single rack with revisionUpdate.batchSize",
+							func(rf int) {
+								aeroCluster := createDummyClusterWithRackRevision(clusterNamespacedName, versionV1, 4)
+								aeroCluster.Spec.RackConfig.Racks = aeroCluster.Spec.RackConfig.Racks[:1]
+								aeroCluster.Spec.RackConfig.Namespaces = []string{"test"}
+								aeroCluster.Spec.RackConfig.RevisionUpdate = &asdbv1.RevisionUpdate{
+									BatchSize: &intstr.IntOrString{IntVal: 2},
+								}
+								aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyNamespace] = []interface{}{
+									getNonSCNamespaceConfigWithRF("test", "/test/dev/xvdf", rf),
+								}
+
+								minLive, maxLive := changeRackRevisionKeepingRecords(ctx, aeroCluster)
+								Expect(minLive).To(BeNumerically(">=", 2), "the rack went below spec.size - batch")
+								Expect(maxLive).To(BeNumerically("<=", 4), "the rack went above spec.size")
+							},
+							Entry("with replication-factor 2, equal to the batch", 2),
+							Entry("with replication-factor 1", 1),
+						)
+
 						It(
 							"Should handle external StatefulSet deletion gracefully", func() {
 								By("Creating cluster and triggering migration")
@@ -139,7 +163,7 @@ var _ = Describe(
 								By("Creating cluster and starting migration")
 
 								aeroCluster := createDummyClusterWithRackRevision(clusterNamespacedName, versionV1, 6)
-								aeroCluster.Spec.RackConfig.RevisionUpdateStrategy = strategy
+								aeroCluster.Spec.RackConfig.RevisionUpdate = &asdbv1.RevisionUpdate{Strategy: strategy}
 								Expect(DeployCluster(k8sClient, ctx, aeroCluster)).ToNot(HaveOccurred())
 
 								By("Changing rack revision to trigger migration")
@@ -442,24 +466,34 @@ var _ = Describe(
 							},
 						)
 
-						It(
-							"Should never run below spec.size or above spec.size plus the batch", func() {
+						// Size 4 over 2 racks is [2,2]; only rack 1 changes revision, so the surge is
+						// that rack's batch.
+						DescribeTable(
+							"Should never run below spec.size or above spec.size plus the batch",
+							func(batch *intstr.IntOrString, maxSurge int) {
 								aeroCluster := createScaleUpFirstCluster(clusterNamespacedName, 4)
+								aeroCluster.Spec.RackConfig.RevisionUpdate.BatchSize = batch
+								// Ignored by ScaleUpFirst: only revisionUpdate.batchSize sizes its steps.
+								aeroCluster.Spec.RackConfig.RollingUpdateBatchSize = &intstr.IntOrString{IntVal: 2}
+								aeroCluster.Spec.RackConfig.Namespaces = []string{"test"}
 								Expect(DeployCluster(k8sClient, ctx, aeroCluster)).ToNot(HaveOccurred())
 
 								_ = changeRackRevision(k8sClient, ctx, clusterNamespacedName)
 
 								minLive, maxLive := trackLiveReplicasUntilCompleted(ctx, aeroCluster)
-								Expect(minLive).To(BeNumerically(">=", 4), "a wave went below spec.size")
-								Expect(maxLive).To(BeNumerically("<=", 5), "a wave went above spec.size + batch")
+								Expect(minLive).To(BeNumerically(">=", 4), "the rack went below spec.size")
+								Expect(maxLive).To(BeNumerically("<=", 4+maxSurge), "the rack went above spec.size + batch")
 
 								err := validateRackRevisionCleanup(k8sClient, ctx, aeroCluster, []int{1}, versionV1)
 								Expect(err).ToNot(HaveOccurred())
 							},
+							Entry("with batchSize unset", nil, 1),
+							Entry("with batchSize 2", &intstr.IntOrString{IntVal: 2}, 2),
 						)
 
-						// The webhook rejects these revision changes for ScaleDownFirst: the only copy of
-						// the data would go down. ScaleUpFirst must migrate it before the old pod leaves.
+						// The old pods hold the only copy of the data (AP replication-factor 1, or the
+						// only node). ScaleUpFirst must migrate it before the old pod leaves. SC
+						// replication-factor 1 is rejected by the webhook for both strategies.
 						DescribeTable(
 							"Should keep every record when the old pods hold the only copy of the data",
 							func(size int32, racks int) {
@@ -468,27 +502,9 @@ var _ = Describe(
 								aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyNamespace] = []interface{}{
 									getNonSCNamespaceConfigWithRF("test", "/test/dev/xvdf", 1),
 								}
-								Expect(DeployCluster(k8sClient, ctx, aeroCluster)).ToNot(HaveOccurred())
 
-								// The data helpers connect through status.pods, so read the cluster back.
-								deployed, err := getCluster(k8sClient, ctx, clusterNamespacedName)
-								Expect(err).ToNot(HaveOccurred())
-								Expect(LoadBulkDataInCluster(deployed, k8sClient, "test", 300)).ToNot(HaveOccurred())
-
-								_ = changeRackRevision(k8sClient, ctx, clusterNamespacedName)
-
-								minLive, _ := trackLiveReplicasUntilCompleted(ctx, aeroCluster)
-								Expect(minLive).To(BeNumerically(">=", size), "a wave went below spec.size")
-
-								err = validateRackRevisionCleanup(k8sClient, ctx, aeroCluster, []int{1}, versionV1)
-								Expect(err).ToNot(HaveOccurred())
-
-								migrated, err := getCluster(k8sClient, ctx, clusterNamespacedName)
-								Expect(err).ToNot(HaveOccurred())
-
-								found, err := CheckBulkDataInCluster(migrated, k8sClient, "test", 300)
-								Expect(err).ToNot(HaveOccurred())
-								Expect(found).To(Equal(300), "records lost during the revision change")
+								minLive, _ := changeRackRevisionKeepingRecords(ctx, aeroCluster)
+								Expect(minLive).To(BeNumerically(">=", size), "the rack went below spec.size")
 							},
 							Entry("with replication-factor 1 in AP", int32(2), 2),
 							Entry("with a size-1 cluster", int32(1), 1),
@@ -505,7 +521,9 @@ var _ = Describe(
 									return checkBothRevisionsExist(k8sClient, ctx, clusterNamespacedName, versionV1, versionV2)
 								}, 10*time.Minute, 10*time.Second).Should(BeTrue())
 
-								updatedCluster.Spec.RackConfig.RevisionUpdateStrategy = asdbv1.RevisionUpdateScaleDownFirst
+								updatedCluster.Spec.RackConfig.RevisionUpdate = &asdbv1.RevisionUpdate{
+									Strategy: asdbv1.RevisionUpdateScaleDownFirst,
+								}
 								Expect(updateCluster(k8sClient, ctx, updatedCluster)).ToNot(HaveOccurred())
 
 								err := validateRackEnabledCluster(k8sClient, ctx, clusterNamespacedName)
@@ -614,7 +632,7 @@ func testRackRevisionChangeWithStorageUpdate(
 	By("Creating cluster with initial storage configuration")
 
 	aeroCluster := createDummyClusterWithRackRevision(clusterNamespacedName, fromRevision, 6)
-	aeroCluster.Spec.RackConfig.RevisionUpdateStrategy = strategy
+	aeroCluster.Spec.RackConfig.RevisionUpdate = &asdbv1.RevisionUpdate{Strategy: strategy}
 	Expect(DeployCluster(k8sClient, ctx, aeroCluster)).ToNot(HaveOccurred())
 
 	// Validate initial deployment
@@ -721,11 +739,46 @@ func createDummyClusterWithRackRevision(
 	return aeroCluster
 }
 
+// changeRackRevisionKeepingRecords deploys aeroCluster, loads records into namespace "test",
+// moves rack 1 from v1 to v2 and checks that every record survives. It returns the fewest
+// and most live pods seen during the change.
+func changeRackRevisionKeepingRecords(
+	ctx goctx.Context, aeroCluster *asdbv1.AerospikeCluster,
+) (minLive, maxLive int32) {
+	GinkgoHelper()
+
+	const records = 300
+
+	clusterNamespacedName := test.GetNamespacedName(aeroCluster.Name, aeroCluster.Namespace)
+	Expect(DeployCluster(k8sClient, ctx, aeroCluster)).ToNot(HaveOccurred())
+
+	// The data helpers connect through status.pods, so read the cluster back.
+	deployed, err := getCluster(k8sClient, ctx, clusterNamespacedName)
+	Expect(err).ToNot(HaveOccurred())
+	Expect(LoadBulkDataInCluster(deployed, k8sClient, "test", records)).ToNot(HaveOccurred())
+
+	_ = changeRackRevision(k8sClient, ctx, clusterNamespacedName)
+
+	minLive, maxLive = trackLiveReplicasUntilCompleted(ctx, aeroCluster)
+
+	err = validateRackRevisionCleanup(k8sClient, ctx, aeroCluster, []int{1}, versionV1)
+	Expect(err).ToNot(HaveOccurred())
+
+	migrated, err := getCluster(k8sClient, ctx, clusterNamespacedName)
+	Expect(err).ToNot(HaveOccurred())
+
+	found, err := CheckBulkDataInCluster(migrated, k8sClient, "test", records)
+	Expect(err).ToNot(HaveOccurred())
+	Expect(found).To(Equal(records), "records lost during the revision change")
+
+	return minLive, maxLive
+}
+
 // createScaleUpFirstCluster is createDummyClusterWithRackRevision at v1 with the ScaleUpFirst
 // revision update strategy.
 func createScaleUpFirstCluster(clusterNamespacedName types.NamespacedName, size int32) *asdbv1.AerospikeCluster {
 	aeroCluster := createDummyClusterWithRackRevision(clusterNamespacedName, versionV1, size)
-	aeroCluster.Spec.RackConfig.RevisionUpdateStrategy = asdbv1.RevisionUpdateScaleUpFirst
+	aeroCluster.Spec.RackConfig.RevisionUpdate = &asdbv1.RevisionUpdate{Strategy: asdbv1.RevisionUpdateScaleUpFirst}
 
 	return aeroCluster
 }
