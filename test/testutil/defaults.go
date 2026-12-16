@@ -13,14 +13,20 @@ const (
 	// BaseEnterpriseImage is the repo for Aerospike Enterprise server images.
 	BaseEnterpriseImage = "aerospike/aerospike-server-enterprise"
 	BaseFederalImage    = "aerospike/aerospike-server-federal"
-	LatestServerVersion = "8.2.0.0"
+	LatestServerVersion = "8.2.1.0"
 	Pre810ServerVersion = "8.0.0.0"
+	// LatestFederalServerVersion is the last federal server release. Federal images are no longer
+	// published after it, so the federal tests stay on this version as LatestServerVersion moves on.
+	LatestFederalServerVersion = "8.2.0.0"
 	// CgroupMemTrackingServerVersion is the minimum Aerospike server version that requires
 	// aerospikeConfig.service.cgroup-mem-tracking to be set to true.
 	CgroupMemTrackingServerVersion = "8.1.2.0"
-	// IndexCheckpointServerVersion is the minimum Aerospike server version that supports the checkpointing feature
+	// IndexCheckpointPreviewServerVersion is the minimum Aerospike server version that supports the checkpointing feature
 	// configuration keys.
-	IndexCheckpointServerVersion      = "8.2.0.0"
+	IndexCheckpointPreviewServerVersion = "8.2.0.0"
+	// IndexCheckpointGAServerVersion is the first Aerospike server version where index-checkpoint is GA:
+	// its config keys need no opt-in, and "index-checkpoint" is no longer a valid preview feature name.
+	IndexCheckpointGAServerVersion    = "8.2.1.0"
 	InvalidImageVersion               = "3.0.0.4"
 	StorageClass                      = "ssd"
 	ClusterNameConfig                 = "cluster-name"
@@ -37,12 +43,11 @@ const (
 )
 
 var (
-	LatestEnterpriseImage       = fmt.Sprintf("%s:%s", BaseEnterpriseImage, LatestServerVersion)
-	Pre810EnterpriseImage       = fmt.Sprintf("%s:%s", BaseEnterpriseImage, Pre810ServerVersion)
-	Pre810FederalImage          = fmt.Sprintf("%s:%s", BaseFederalImage, Pre810ServerVersion)
-	LatestFederalImage          = fmt.Sprintf("%s:%s", BaseFederalImage, LatestServerVersion)
-	InvalidImage                = fmt.Sprintf("%s:%s", BaseEnterpriseImage, InvalidImageVersion)
-	IndexCheckpointUpgradeImage = fmt.Sprintf("%s:%s", BaseEnterpriseImage, "8.2.0.0_20260922T013045Z")
+	LatestEnterpriseImage = fmt.Sprintf("%s:%s", BaseEnterpriseImage, LatestServerVersion)
+	Pre810EnterpriseImage = fmt.Sprintf("%s:%s", BaseEnterpriseImage, Pre810ServerVersion)
+	Pre810FederalImage    = fmt.Sprintf("%s:%s", BaseFederalImage, Pre810ServerVersion)
+	LatestFederalImage    = fmt.Sprintf("%s:%s", BaseFederalImage, LatestFederalServerVersion)
+	InvalidImage          = fmt.Sprintf("%s:%s", BaseEnterpriseImage, InvalidImageVersion)
 )
 
 // GetEnterpriseImage returns the full image string for the default (or given)

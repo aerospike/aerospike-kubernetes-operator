@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -109,6 +110,7 @@ const (
 	ConfigKeyCgroupMemTracking        = "cgroup-mem-tracking"
 	ConfKeyMigrateFillDelay           = "migrate-fill-delay"
 	ConfKeyServiceIndexCheckpointPath = "index-checkpoint-path"
+	ConfKeyAdvertiseIPv6              = "advertise-ipv6"
 
 	// Defaults.
 	DefaultWorkDirectory = "/opt/aerospike"
@@ -122,7 +124,7 @@ const (
 	AerospikeInitContainerNameTagEnvVar            = "AEROSPIKE_KUBERNETES_INIT_NAME_TAG"
 	AerospikeInitContainerDefaultRegistry          = "docker.io"
 	AerospikeInitContainerDefaultRegistryNamespace = "aerospike"
-	AerospikeInitContainerDefaultNameAndTag        = "aerospike-kubernetes-init:2.6.0-dev1"
+	AerospikeInitContainerDefaultNameAndTag        = "aerospike-kubernetes-init:2.6.0-dev2"
 	AerospikeAppLabel                              = "app"
 	AerospikeAppLabelValue                         = "aerospike-cluster"
 	AerospikeCustomResourceLabel                   = "aerospike.com/cr"
@@ -155,16 +157,59 @@ const (
 // PreviewFeatureInfo describes the server version range for a preview feature.
 type PreviewFeatureInfo struct {
 	MinVersion string // first server version supporting this feature
-	GAVersion  string // server version where the flag is no longer needed ("" = still preview)
+	GAVersion  string // first server version where the feature is GA ("" = still preview)
 }
 
 // PreviewFeatureVersions maps known preview feature names to their version constraints.
 //
-// GAVersion currently only drives an admission warning. No preview feature has graduated yet,
-// and the server has not decided whether a graduated name stays a tolerated --preview value or
-// becomes an error, so setting GAVersion does not change which flags the operator passes.
+// A graduated name is no longer a --preview value: the server refuses to start with it. So
+// from GAVersion onwards admission rejects the name in spec.previewFeatures, and the config
+// the feature used to gate needs no opt-in.
 var PreviewFeatureVersions = map[string]PreviewFeatureInfo{
-	PreviewFeatureIndexCheckpoint: {MinVersion: "8.2.0.0", GAVersion: ""},
+	PreviewFeatureIndexCheckpoint: {MinVersion: "8.2.0.0", GAVersion: "8.2.1.0"},
+}
+
+// AllowUnvalidatedVersionsEnvVar, when true, lets this operator run an Aerospike server
+// version it has no config schema for without validating it. It is meant for development
+// and testing, for example of a server dev build. It changes nothing for a version the
+// operator has a schema for. A cluster that allows the config schema fallback is still
+// validated against the fallback schema when there is one, and nothing below applies to it.
+// Otherwise, for a version the operator has no schema for:
+//   - aerospikeConfig is not checked against a config schema, and every config change is
+//     applied by a rolling restart.
+//   - spec.previewFeatures may carry a name that is not in PreviewFeatureVersions. The
+//     operator passes such a name to the server unchecked.
+const AllowUnvalidatedVersionsEnvVar = "ALLOW_UNVALIDATED_AEROSPIKE_VERSIONS"
+
+// ParseAllowUnvalidatedVersions reads AllowUnvalidatedVersionsEnvVar. Unset or empty means
+// false; any other value must parse as a boolean. The operator calls it at startup and
+// refuses to start on an error.
+func ParseAllowUnvalidatedVersions() (bool, error) {
+	raw := strings.TrimSpace(os.Getenv(AllowUnvalidatedVersionsEnvVar))
+	if raw == "" {
+		return false, nil
+	}
+
+	allow, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("invalid %s value %q: must be true or false", AllowUnvalidatedVersionsEnvVar, raw)
+	}
+
+	return allow, nil
+}
+
+// AreUnvalidatedVersionsAllowed reports whether the operator is enabled to run unvalidated versions without
+// config schema. An invalid value of the setting counts as false; the operator does not start with one.
+func AreUnvalidatedVersionsAllowed() bool {
+	allow, _ := ParseAllowUnvalidatedVersions()
+
+	return allow
+}
+
+// IsConfigSchemaFallbackAllowed reports whether policy lets the operator validate a server version
+// that has no config schema against the nearest lower schema of the same major version.
+func IsConfigSchemaFallbackAllowed(policy *ValidationPolicySpec) bool {
+	return policy != nil && policy.AllowConfigSchemaFallback
 }
 
 // GetConfiguredWorkDirectory returns the Aerospike work directory configured in aerospikeConfig.
@@ -616,6 +661,22 @@ func GetMigrateFillDelay(asConfig *AerospikeConfigSpec) (int, error) {
 	return fillDelay, nil
 }
 
+// GetAdvertiseIPv6 returns the service.advertise-ipv6 value from the Aerospike configuration.
+func GetAdvertiseIPv6(asConfig *AerospikeConfigSpec) bool {
+	if asConfig == nil {
+		return false
+	}
+
+	serviceConfig, ok := asConfig.Value[ConfKeyService].(map[string]interface{})
+	if !ok {
+		return false
+	}
+
+	advertise, _ := serviceConfig[ConfKeyAdvertiseIPv6].(bool)
+
+	return advertise
+}
+
 // IsClusterSCEnabled returns true if cluster has a sc namespace
 func IsClusterSCEnabled(aeroCluster *AerospikeCluster) bool {
 	// Look inside only 1st rack. SC namespaces should be same across all the racks
@@ -630,6 +691,12 @@ func IsClusterSCEnabled(aeroCluster *AerospikeCluster) bool {
 	}
 
 	return false
+}
+
+// IsAdvertiseIPv6Enabled returns true if the cluster sets service.advertise-ipv6.
+func IsAdvertiseIPv6Enabled(aeroCluster *AerospikeCluster) bool {
+	// Look inside only 1st rack. advertise-ipv6 should be same across all the racks
+	return GetAdvertiseIPv6(&aeroCluster.Spec.RackConfig.Racks[0].AerospikeConfig)
 }
 
 func IsNSSCEnabled(nsConf map[string]interface{}) bool {

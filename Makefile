@@ -13,6 +13,14 @@ OPENSHIFT_VERSION="v4.10"
 # TODO: Version must be pulled from git tags
 VERSION ?= 4.8.0-dev1
 
+# NEXT_VERSION is the release in development. CI builds versions from it, e.g. 4.8.0-pr-620-a1b2c3d.
+# Bump it right after a release is tagged. CI fails until it is newer than the last release tag.
+NEXT_VERSION ?= 4.8.0
+
+# INIT_TAG is the aerospike-kubernetes-init CI build that goes into the jfrog release bundle,
+# <version>-<pr-N|master>-<short commit sha>, e.g. 2.5.5-pr-166-50c3a4c.
+INIT_TAG ?= 2.6.0-master-e8e9f84
+
 # Platforms supported
 PLATFORMS ?= linux/amd64,linux/arm64
 
@@ -159,7 +167,7 @@ unit-test-coverage: unit-test ## Run pkg unit tests and open coverage report in 
 
 .PHONY: cluster-test
 cluster-test: manifests generate fmt vet setup-envtest ## Run tests.
-	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" cd $(shell pwd)/test/cluster; mkdir -p ../test-results; go run github.com/onsi/ginkgo/v2/ginkgo --grace-period=10m -p --procs=8 -coverprofile ascover.out -v -show-node-events --focus="$(FOCUS)" -timeout=5h0m0s --junit-report=../test-results/junit-cluster.xml  -- ${ARGS}
+	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" cd $(shell pwd)/test/cluster; mkdir -p ../test-results; go run github.com/onsi/ginkgo/v2/ginkgo --grace-period=10m -p --procs=8 -coverprofile ascover.out -v -show-node-events --focus="$$FOCUS" --fail-on-empty -timeout=5h0m0s --junit-report=../test-results/junit-cluster.xml  -- ${ARGS}
 
 .PHONY: backup-service-test
 backup-service-test: manifests generate fmt vet setup-envtest ## Run tests.
@@ -248,14 +256,14 @@ run: manifests generate fmt vet ## Run a controller from your host.
 docker-buildx: ## Build and push docker image for the manager for cross-platform support
 	- docker buildx create --name project-v3-builder
 	docker buildx use project-v3-builder
-	docker buildx build --push --no-cache --provenance=false --platform=$(PLATFORMS) --tag ${IMG} --build-arg VERSION=$(VERSION) .
+	docker buildx build --push --no-cache --platform=$(PLATFORMS) --tag ${IMG} --build-arg VERSION=$(VERSION) .
 	- docker buildx rm project-v3-builder
 
 .PHONY: docker-buildx-openshift
 docker-buildx-openshift: ## Build and push docker image for the manager for openshift cross-platform support
 	- docker buildx create --name project-v3-builder
 	docker buildx use project-v3-builder
-	docker buildx build --push --no-cache --provenance=false --platform=$(PLATFORMS) --tag ${IMG} --build-arg VERSION=$(VERSION) --build-arg USER=1001 .
+	docker buildx build --push --no-cache --platform=$(PLATFORMS) --tag ${IMG} --build-arg VERSION=$(VERSION) --build-arg USER=1001 .
 	- docker buildx rm project-v3-builder
 
 .PHONY: docker-push

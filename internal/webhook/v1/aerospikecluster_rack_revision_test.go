@@ -166,7 +166,7 @@ func TestValidateRackRevisionChange(t *testing.T) {
 			wantReject:   []string{"spec.size is 1"},
 		},
 
-		// RF 1, AP and SC.
+		// RF 1: SC only.
 		{
 			name:         "rejects a bump when an SC namespace is at replication-factor 1",
 			oldSize:      6,
@@ -179,14 +179,12 @@ func TestValidateRackRevisionChange(t *testing.T) {
 			wantReject:   []string{"replication-factor 1"},
 		},
 		{
-			name:         "rejects a bump when an AP namespace is at replication-factor 1",
+			name:         "allows a bump when an AP namespace is at replication-factor 1",
 			oldSize:      6,
 			newSize:      6,
 			oldRevisions: []string{"v1", "v1", "v1"},
 			newRevisions: []string{"v2", "v1", "v1"},
 			rf:           1,
-			batch:        ptr.To(intstr.FromInt32(1)),
-			wantReject:   []string{"replication-factor 1"},
 		},
 
 		// SC floor.

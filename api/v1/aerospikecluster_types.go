@@ -300,8 +300,9 @@ type AerospikeClusterSpec struct { //nolint:govet // for readability
 	Operations []OperationSpec `json:"operations,omitempty"`
 
 	// PreviewFeatures is a list of Aerospike server preview feature names to enable via the
-	// --preview startup flag. Features gated behind this flag (e.g. "index-checkpoint")
-	// will cause the server to crash at startup if the flag is not present.
+	// --preview startup flag. Config gated behind a preview feature makes the server fail at
+	// startup if the flag is not present. A feature that has graduated to GA must not be listed:
+	// "index-checkpoint" is a preview feature in server 8.2.0 only, and is GA from 8.2.1.
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,displayName="Preview Features"
 	// +optional
 	PreviewFeatures []string `json:"previewFeatures,omitempty"`
@@ -413,6 +414,13 @@ type LoadBalancerSpec struct { //nolint:govet // for readability
 
 	// +optional
 	LoadBalancerSourceRanges []string `json:"loadBalancerSourceRanges,omitempty" patchStrategy:"merge"`
+
+	// IPFamilyPolicy of the load balancer Service. Defaults to SingleStack. PreferDualStack adds IPv6 on a
+	// dual-stack K8s cluster, where the cloud load balancer supports it; RequireDualStack also rejects a
+	// single-stack one.
+	// +kubebuilder:validation:Enum=SingleStack;PreferDualStack;RequireDualStack
+	// +optional
+	IPFamilyPolicy corev1.IPFamilyPolicy `json:"ipFamilyPolicy,omitempty"`
 }
 
 // ServiceSpec contains specification customizations for a Kubernetes service.
@@ -773,7 +781,18 @@ type Rack struct { //nolint:govet // for readability
 type ValidationPolicySpec struct {
 	// skipWorkDirValidate validates that Aerospike work directory is mounted on a persistent file storage.
 	// Defaults to false.
-	SkipWorkDirValidate bool `json:"skipWorkDirValidate"`
+	// +optional
+	SkipWorkDirValidate bool `json:"skipWorkDirValidate,omitempty"`
+
+	// allowConfigSchemaFallback lets the operator validate a server version it has no config schema for
+	// against the nearest lower schema of the same major version, for example 8.2.1 against 8.2.0.
+	// A server version is epoch.major.minor.patch, so the fallback does not cross a major version:
+	// 8.3.0 is not validated against 8.2.0.
+	// It has no effect on a version that has its own schema. Use it only when the configuration
+	// parameters this cluster sets are unchanged between the two versions.
+	// Defaults to false.
+	// +optional
+	AllowConfigSchemaFallback bool `json:"allowConfigSchemaFallback,omitempty"`
 
 	// Deprecated: SkipXdrDlogFileValidate is no longer in use. Setting this field will produce an admission
 	// warning. This field will be blocked in future versions.
@@ -1240,8 +1259,9 @@ type AerospikeClusterStatusSpec struct { //nolint:govet // for readability
 	RestartStrategy *RestartStrategy `json:"restartStrategy,omitempty"`
 
 	// PreviewFeatures is a list of Aerospike server preview feature names to enable via the
-	// --preview startup flag. Features gated behind this flag (e.g. "index-checkpoint")
-	// will cause the server to crash at startup if the flag is not present.
+	// --preview startup flag. Config gated behind a preview feature makes the server fail at
+	// startup if the flag is not present. A feature that has graduated to GA must not be listed:
+	// "index-checkpoint" is a preview feature in server 8.2.0 only, and is GA from 8.2.1.
 	// +optional
 	PreviewFeatures []string `json:"previewFeatures,omitempty"`
 }
@@ -1400,12 +1420,14 @@ type AerospikeNetworkPolicy struct {
 
 	// LoadBalancerAlternateAccessAddress is the IPv4 address, IPv6 address, or FQDN of the
 	// cluster-level network load balancer or PSC endpoint advertised for alternate access.
+	// An IPv6 address needs advertise-ipv6 set in aerospikeConfig.service.
 	// Required when alternateAccess is 'networkLoadBalancer'.
 	// +optional
 	LoadBalancerAlternateAccessAddress string `json:"loadBalancerAlternateAccessAddress,omitempty"`
 
 	// LoadBalancerTLSAlternateAccessAddress is the IPv4 address, IPv6 address, or FQDN of the
 	// cluster-level network load balancer or PSC endpoint advertised for TLS alternate access.
+	// An IPv6 address needs advertise-ipv6 set in aerospikeConfig.service.
 	// Required when tlsAlternateAccess is 'networkLoadBalancer'.
 	// +optional
 	LoadBalancerTLSAlternateAccessAddress string `json:"loadBalancerTLSAlternateAccessAddress,omitempty"`
@@ -1488,14 +1510,14 @@ type AerospikePodStatus struct { //nolint:govet // for readability
 	// +optional
 	InitImage string `json:"initImage,omitempty"`
 
-	// PodIP in the K8s network.
+	// PodIP is the pod's primary IP in the K8s network.
 	PodIP string `json:"podIP"`
 
-	// HostInternalIP of the K8s host this pod is scheduled on.
+	// HostInternalIP is the primary internal IP of the K8s host this pod is scheduled on.
 	// +optional
 	HostInternalIP string `json:"hostInternalIP,omitempty"`
 
-	// HostExternalIP of the K8s host this pod is scheduled on.
+	// HostExternalIP is the primary external IP of the K8s host this pod is scheduled on.
 	// +optional
 	HostExternalIP string `json:"hostExternalIP,omitempty"`
 

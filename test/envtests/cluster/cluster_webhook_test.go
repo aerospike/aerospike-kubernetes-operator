@@ -17,6 +17,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	asdbv1 "github.com/aerospike/aerospike-kubernetes-operator/v4/api/v1"
+	"github.com/aerospike/aerospike-kubernetes-operator/v4/pkg/configschema"
 	"github.com/aerospike/aerospike-kubernetes-operator/v4/test"
 	testCluster "github.com/aerospike/aerospike-kubernetes-operator/v4/test/cluster"
 	"github.com/aerospike/aerospike-kubernetes-operator/v4/test/envtests"
@@ -626,9 +627,59 @@ var _ = Describe("AerospikeCluster validation", func() {
 			})
 		})
 
+		Context("spec.aerospikeConfig (index-type and sindex-type mounts)", func() {
+			Context("negative", func() {
+				DescribeTable("rejects index mounts not backed by spec.storage",
+					func(indexKey string, mounts []interface{}, msgSubs ...string) {
+						aeroCluster := testCluster.CreateDummyAerospikeCluster(clusterNamespacedName, 2)
+						aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyNamespace] = []interface{}{
+							apNamespaceDeviceWithIndexMounts("test", 2, indexKey, mounts),
+						}
+
+						err := envtests.K8sClient.Create(ctx, aeroCluster)
+						Expect(err).To(HaveOccurred())
+
+						envtests.NewStatusErrorMatcher().
+							WithMessageSubstrings(append([]string{testutil.WebhookErrorPrefix}, msgSubs...)...).
+							Validate(err)
+					},
+					Entry("index-type mount not in storage", asdbv1.ConfKeyIndexType,
+						[]interface{}{"/mnt/index"},
+						"namespace index-type mount /mnt/index not found in Storage config"),
+					Entry("sindex-type mount not in storage", asdbv1.ConfKeySindexType,
+						[]interface{}{"/mnt/sindex"},
+						"namespace sindex-type mount /mnt/sindex not found in Storage config"),
+					Entry("sindex-type with empty mounts", asdbv1.ConfKeySindexType,
+						[]interface{}{},
+						"no mounts for namespace sindex-type"),
+				)
+			})
+
+			Context("positive", func() {
+				It("allows sindex-type mount backed by a Filesystem volume", func() {
+					aeroCluster := testCluster.CreateDummyAerospikeCluster(clusterNamespacedName, 2)
+					aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyNamespace] = []interface{}{
+						apNamespaceDeviceWithIndexMounts("test", 2, asdbv1.ConfKeySindexType,
+							[]interface{}{"/opt/aerospike"}),
+					}
+
+					Expect(envtests.K8sClient.Create(ctx, aeroCluster)).To(Succeed())
+				})
+
+				It("allows sindex-type shmem without mounts", func() {
+					aeroCluster := testCluster.CreateDummyAerospikeCluster(clusterNamespacedName, 2)
+					ns := apNamespaceMemoryDataSizeOnly("test", 2)
+					ns[asdbv1.ConfKeySindexType] = map[string]interface{}{"type": "shmem"}
+					aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyNamespace] = []interface{}{ns}
+
+					Expect(envtests.K8sClient.Create(ctx, aeroCluster)).To(Succeed())
+				})
+			})
+		})
+
 		Context("spec.aerospikeConfig (index-checkpoint)", func() {
 			Context("negative", func() {
-				It("rejects index-checkpoint-path with server version < "+testutil.IndexCheckpointServerVersion, func() {
+				It("rejects index-checkpoint-path with server version < "+testutil.IndexCheckpointPreviewServerVersion, func() {
 					aeroCluster := testCluster.CreateAerospikeClusterPost640(
 						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.CgroupMemTrackingServerVersion),
 					)
@@ -646,7 +697,7 @@ var _ = Describe("AerospikeCluster validation", func() {
 
 				It("rejects index-checkpoint-threads out of range [1,16]", func() {
 					aeroCluster := testCluster.CreateAerospikeClusterPost640(
-						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointServerVersion),
+						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointPreviewServerVersion),
 					)
 					setCheckpointPath(aeroCluster, indexCheckpointPath)
 					firstNamespace :=
@@ -665,7 +716,7 @@ var _ = Describe("AerospikeCluster validation", func() {
 
 				It("rejects service index-checkpoint-path without previewFeatures opt-in", func() {
 					aeroCluster := testCluster.CreateAerospikeClusterPost640(
-						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointServerVersion),
+						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointPreviewServerVersion),
 					)
 					setCheckpointPath(aeroCluster, indexCheckpointWorkdirPath)
 
@@ -678,10 +729,43 @@ var _ = Describe("AerospikeCluster validation", func() {
 						Validate(err)
 				})
 
+				It("rejects index-checkpoint in previewFeatures with server version >= "+
+					testutil.IndexCheckpointGAServerVersion, func() {
+					aeroCluster := testCluster.CreateAerospikeClusterPost640(
+						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointGAServerVersion),
+					)
+					setCheckpointPath(aeroCluster, indexCheckpointWorkdirPath)
+					aeroCluster.Spec.PreviewFeatures = []string{asdbv1.PreviewFeatureIndexCheckpoint}
+
+					err := envtests.K8sClient.Create(ctx, aeroCluster)
+					Expect(err).To(HaveOccurred())
+
+					envtests.NewStatusErrorMatcher().
+						WithMessageSubstrings(testutil.WebhookErrorPrefix,
+							"index-checkpoint", "is not a preview feature", "remove it from spec.previewFeatures").
+						Validate(err)
+				})
+
+				It("rejects index-checkpoint in previewFeatures with server version >= "+
+					testutil.IndexCheckpointGAServerVersion+" even with no index-checkpoint config", func() {
+					aeroCluster := testCluster.CreateAerospikeClusterPost640(
+						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointGAServerVersion),
+					)
+					aeroCluster.Spec.PreviewFeatures = []string{asdbv1.PreviewFeatureIndexCheckpoint}
+
+					err := envtests.K8sClient.Create(ctx, aeroCluster)
+					Expect(err).To(HaveOccurred())
+
+					envtests.NewStatusErrorMatcher().
+						WithMessageSubstrings(testutil.WebhookErrorPrefix,
+							"index-checkpoint", "is not a preview feature", "remove it from spec.previewFeatures").
+						Validate(err)
+				})
+
 				DescribeTable("rejects a namespace index-checkpoint key without previewFeatures opt-in",
 					func(key string, value interface{}) {
 						aeroCluster := testCluster.CreateAerospikeClusterPost640(
-							clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointServerVersion),
+							clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointPreviewServerVersion),
 						)
 						firstNamespace :=
 							aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyNamespace].([]interface{})[0].(map[string]interface{})
@@ -710,14 +794,112 @@ var _ = Describe("AerospikeCluster validation", func() {
 					Expect(err).To(HaveOccurred())
 
 					envtests.NewStatusErrorMatcher().
-						WithMessageSubstrings(testutil.WebhookErrorPrefix,
-							"unknown preview feature").
+						WithMessageSubstrings(testutil.WebhookErrorPrefix, "unknown preview feature").
 						Validate(err)
+					Expect(err.Error()).NotTo(ContainSubstring(asdbv1.AllowUnvalidatedVersionsEnvVar))
+				})
+
+				// The operator passes an unknown name through only for a server version it
+				// has no config schema for, and only when it allows unvalidated versions.
+				Context("with a preview feature the operator does not know", func() {
+					// Dev builds of versions the operator has no config schema for: one new
+					// enough for index-checkpoint and one too old for it.
+					const (
+						versionWithoutSchema    = "8.2.99.0-17-gcac8d417d"
+						oldVersionWithoutSchema = "8.1.99.0-17-gcac8d417d"
+					)
+
+					newCluster := func(version string, previewFeatures ...string) *asdbv1.AerospikeCluster {
+						aeroCluster := testCluster.CreateAerospikeClusterPost640(
+							clusterNamespacedName, 1, testutil.GetEnterpriseImage(version),
+						)
+						aeroCluster.Spec.PreviewFeatures = previewFeatures
+
+						return aeroCluster
+					}
+
+					It("names the fallback field and the operator setting on a cluster that falls back", func() {
+						aeroCluster := newCluster(versionWithoutSchema, "nonexistent-feature")
+						aeroCluster.Spec.ValidationPolicy = &asdbv1.ValidationPolicySpec{AllowConfigSchemaFallback: true}
+
+						err := envtests.K8sClient.Create(ctx, aeroCluster)
+						Expect(err).To(HaveOccurred())
+
+						envtests.NewStatusErrorMatcher().
+							WithMessageSubstrings(testutil.WebhookErrorPrefix,
+								"unknown preview feature",
+								configschema.FallbackField,
+								asdbv1.AllowUnvalidatedVersionsEnvVar+"=true").
+							Validate(err)
+					})
+
+					Context("when the operator allows unvalidated server versions", func() {
+						BeforeEach(func() {
+							GinkgoT().Setenv(asdbv1.AllowUnvalidatedVersionsEnvVar, "true")
+							envtests.GlobalWarnings.Reset()
+						})
+
+						It("allows unknown preview feature on a version without a schema, with a warning", func() {
+							aeroCluster := newCluster(versionWithoutSchema, "nonexistent-feature")
+
+							Expect(envtests.WarningK8sClient.Create(ctx, aeroCluster)).To(Succeed())
+							Expect(envtests.GlobalWarnings.Warnings).To(ContainElement(ContainSubstring(
+								`preview feature "nonexistent-feature" is not known to this operator`)))
+						})
+
+						// The fallback wins over running without a schema, for the config and
+						// for the preview names alike.
+						It("rejects the unknown feature on a cluster that uses the config schema fallback", func() {
+							aeroCluster := newCluster(versionWithoutSchema, "nonexistent-feature")
+							aeroCluster.Spec.ValidationPolicy = &asdbv1.ValidationPolicySpec{AllowConfigSchemaFallback: true}
+
+							err := envtests.K8sClient.Create(ctx, aeroCluster)
+							Expect(err).To(HaveOccurred())
+
+							envtests.NewStatusErrorMatcher().
+								WithMessageSubstrings(testutil.WebhookErrorPrefix,
+									"unknown preview feature", configschema.FallbackField).
+								Validate(err)
+						})
+
+						// The operator singles out no name, not even the server's yaml-config,
+						// which it cannot run with: on such a version the user decides.
+						It("allows the server's yaml-config like any other name it does not know", func() {
+							aeroCluster := newCluster(versionWithoutSchema, "yaml-config")
+
+							Expect(envtests.WarningK8sClient.Create(ctx, aeroCluster)).To(Succeed())
+							Expect(envtests.GlobalWarnings.Warnings).To(ContainElement(ContainSubstring(
+								`preview feature "yaml-config" is not known to this operator`)))
+						})
+
+						// For a version the operator has a schema for, the setting changes nothing.
+						It("rejects the name on a version that has a schema", func() {
+							err := envtests.K8sClient.Create(ctx, newCluster("", "nonexistent-feature"))
+							Expect(err).To(HaveOccurred())
+
+							envtests.NewStatusErrorMatcher().
+								WithMessageSubstrings(testutil.WebhookErrorPrefix, "unknown preview feature").
+								Validate(err)
+						})
+
+						It("still checks the server version of a preview feature it knows", func() {
+							err := envtests.K8sClient.Create(ctx, newCluster(
+								oldVersionWithoutSchema, asdbv1.PreviewFeatureIndexCheckpoint, "nonexistent-feature",
+							))
+							Expect(err).To(HaveOccurred())
+
+							envtests.NewStatusErrorMatcher().
+								WithMessageSubstrings(testutil.WebhookErrorPrefix,
+									`preview feature "index-checkpoint" requires server version >= `+
+										testutil.IndexCheckpointPreviewServerVersion).
+								Validate(err)
+						})
+					})
 				})
 
 				It("rejects index-checkpoint-path backed by an emptyDir volume", func() {
 					aeroCluster := testCluster.CreateAerospikeClusterPost640(
-						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointServerVersion),
+						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointPreviewServerVersion),
 					)
 
 					svc := aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyService].(map[string]interface{})
@@ -744,7 +926,7 @@ var _ = Describe("AerospikeCluster validation", func() {
 
 				It("rejects index-checkpoint-path backed by a hostPath volume", func() {
 					aeroCluster := testCluster.CreateAerospikeClusterPost640(
-						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointServerVersion),
+						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointPreviewServerVersion),
 					)
 					svc := aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyService].(map[string]interface{})
 					svc[asdbv1.ConfKeyServiceIndexCheckpointPath] = indexCheckpointPath
@@ -773,7 +955,7 @@ var _ = Describe("AerospikeCluster validation", func() {
 
 				It("rejects index-checkpoint-path backed by a Block-mode PersistentVolume", func() {
 					aeroCluster := testCluster.CreateAerospikeClusterPost640(
-						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointServerVersion),
+						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointPreviewServerVersion),
 					)
 					svc := aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyService].(map[string]interface{})
 					svc[asdbv1.ConfKeyServiceIndexCheckpointPath] = indexCheckpointPath
@@ -803,7 +985,7 @@ var _ = Describe("AerospikeCluster validation", func() {
 
 				It("rejects index-checkpoint-path with no backing storage volume", func() {
 					aeroCluster := testCluster.CreateAerospikeClusterPost640(
-						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointServerVersion),
+						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointPreviewServerVersion),
 					)
 					svc := aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyService].(map[string]interface{})
 					svc[asdbv1.ConfKeyServiceIndexCheckpointPath] = indexCheckpointPath
@@ -824,7 +1006,7 @@ var _ = Describe("AerospikeCluster validation", func() {
 				DescribeTable("rejects a namespace name that collides with the checkpoint directory layout",
 					func(nsName string) {
 						aeroCluster := testCluster.CreateAerospikeClusterPost640(
-							clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointServerVersion),
+							clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointPreviewServerVersion),
 						)
 						setCheckpointPath(aeroCluster, indexCheckpointWorkdirPath)
 						aeroCluster.Spec.PreviewFeatures = []string{asdbv1.PreviewFeatureIndexCheckpoint}
@@ -844,7 +1026,7 @@ var _ = Describe("AerospikeCluster validation", func() {
 
 				It("rejects a colliding namespace name even with skip-checkpoint set", func() {
 					aeroCluster := testCluster.CreateAerospikeClusterPost640(
-						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointServerVersion),
+						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointPreviewServerVersion),
 					)
 					setCheckpointPath(aeroCluster, indexCheckpointWorkdirPath)
 					aeroCluster.Spec.PreviewFeatures = []string{asdbv1.PreviewFeatureIndexCheckpoint}
@@ -868,9 +1050,9 @@ var _ = Describe("AerospikeCluster validation", func() {
 				})
 
 				It("allows index-checkpoint-path and index-checkpoint-threads for version >= "+
-					testutil.IndexCheckpointServerVersion, func() {
+					testutil.IndexCheckpointPreviewServerVersion, func() {
 					aeroCluster := testCluster.CreateAerospikeClusterPost640(
-						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointServerVersion),
+						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointPreviewServerVersion),
 					)
 					setCheckpointPath(aeroCluster, indexCheckpointWorkdirPath)
 					firstNamespace :=
@@ -881,10 +1063,25 @@ var _ = Describe("AerospikeCluster validation", func() {
 					Expect(envtests.K8sClient.Create(ctx, aeroCluster)).To(Succeed())
 				})
 
-				It("allows index-checkpoint-compression for version >= "+
-					testutil.IndexCheckpointServerVersion, func() {
+				It("allows index-checkpoint config keys without previewFeatures opt-in for version >= "+
+					testutil.IndexCheckpointGAServerVersion, func() {
 					aeroCluster := testCluster.CreateAerospikeClusterPost640(
-						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointServerVersion),
+						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointGAServerVersion),
+					)
+					setCheckpointPath(aeroCluster, indexCheckpointWorkdirPath)
+					firstNamespace :=
+						aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyNamespace].([]interface{})[0].(map[string]interface{})
+					firstNamespace[asdbv1.ConfKeyIndexCheckpointThreads] = 4
+					firstNamespace[asdbv1.ConfKeyIndexCheckpointCompression] = false
+					firstNamespace[asdbv1.ConfKeySkipCheckpoint] = false
+
+					Expect(envtests.K8sClient.Create(ctx, aeroCluster)).To(Succeed())
+				})
+
+				It("allows index-checkpoint-compression for version >= "+
+					testutil.IndexCheckpointPreviewServerVersion, func() {
+					aeroCluster := testCluster.CreateAerospikeClusterPost640(
+						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointPreviewServerVersion),
 					)
 					setCheckpointPath(aeroCluster, indexCheckpointWorkdirPath)
 					firstNamespace :=
@@ -897,7 +1094,7 @@ var _ = Describe("AerospikeCluster validation", func() {
 
 				It("allows skip-checkpoint on a namespace", func() {
 					aeroCluster := testCluster.CreateAerospikeClusterPost640(
-						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointServerVersion),
+						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointPreviewServerVersion),
 					)
 					setCheckpointPath(aeroCluster, indexCheckpointWorkdirPath)
 					firstNamespace :=
@@ -910,7 +1107,7 @@ var _ = Describe("AerospikeCluster validation", func() {
 
 				It("allows skip-checkpoint without any index-checkpoint-path", func() {
 					aeroCluster := testCluster.CreateAerospikeClusterPost640(
-						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointServerVersion),
+						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointPreviewServerVersion),
 					)
 					firstNamespace :=
 						aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyNamespace].([]interface{})[0].(map[string]interface{})
@@ -922,7 +1119,7 @@ var _ = Describe("AerospikeCluster validation", func() {
 
 				It("allows index-checkpoint-threads at the server's default of 16", func() {
 					aeroCluster := testCluster.CreateAerospikeClusterPost640(
-						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointServerVersion),
+						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointPreviewServerVersion),
 					)
 					setCheckpointPath(aeroCluster, indexCheckpointWorkdirPath)
 					firstNamespace :=
@@ -937,7 +1134,7 @@ var _ = Describe("AerospikeCluster validation", func() {
 					// The guard is scoped to the feature being on — it is not a new
 					// cluster-wide namespace-naming rule.
 					aeroCluster := testCluster.CreateAerospikeClusterPost640(
-						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointServerVersion),
+						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointPreviewServerVersion),
 					)
 					addInMemoryNamespace(aeroCluster, "cache.tmp", nil)
 
@@ -950,7 +1147,7 @@ var _ = Describe("AerospikeCluster validation", func() {
 			Context("negative", func() {
 				It("rejects pure in-memory SC namespace without index-checkpoint-path", func() {
 					aeroCluster := testCluster.CreateAerospikeClusterPost640(
-						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointServerVersion),
+						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointPreviewServerVersion),
 					)
 					addSCInMemoryNamespace(aeroCluster, "sc-mem")
 
@@ -966,7 +1163,7 @@ var _ = Describe("AerospikeCluster validation", func() {
 
 				It("rejects skip-checkpoint on a pure in-memory SC namespace", func() {
 					aeroCluster := testCluster.CreateAerospikeClusterPost640(
-						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointServerVersion),
+						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointPreviewServerVersion),
 					)
 					setCheckpointPath(aeroCluster, indexCheckpointWorkdirPath)
 					aeroCluster.Spec.PreviewFeatures = []string{asdbv1.PreviewFeatureIndexCheckpoint}
@@ -986,7 +1183,7 @@ var _ = Describe("AerospikeCluster validation", func() {
 
 				It("rejects adding skip-checkpoint to a pure in-memory SC namespace on update", func() {
 					aeroCluster := testCluster.CreateAerospikeClusterPost640(
-						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointServerVersion),
+						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointPreviewServerVersion),
 					)
 					setCheckpointPath(aeroCluster, indexCheckpointWorkdirPath)
 					aeroCluster.Spec.PreviewFeatures = []string{asdbv1.PreviewFeatureIndexCheckpoint}
@@ -1019,7 +1216,7 @@ var _ = Describe("AerospikeCluster validation", func() {
 			Context("positive", func() {
 				It("allows pure in-memory SC namespace when index-checkpoint-path is configured", func() {
 					aeroCluster := testCluster.CreateAerospikeClusterPost640(
-						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointServerVersion),
+						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointPreviewServerVersion),
 					)
 					setCheckpointPath(aeroCluster, indexCheckpointWorkdirPath)
 					aeroCluster.Spec.PreviewFeatures = []string{asdbv1.PreviewFeatureIndexCheckpoint}
@@ -1030,7 +1227,7 @@ var _ = Describe("AerospikeCluster validation", func() {
 
 				It("allows device-backed in-memory SC namespace with skip-checkpoint and no checkpoint path", func() {
 					aeroCluster := testCluster.CreateAerospikeClusterPost640(
-						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointServerVersion),
+						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointPreviewServerVersion),
 					)
 					aeroCluster.Spec.PreviewFeatures = []string{asdbv1.PreviewFeatureIndexCheckpoint}
 					// Use a distinct device path — /test/dev/xvdf is already claimed by the "test" namespace.
@@ -1044,7 +1241,7 @@ var _ = Describe("AerospikeCluster validation", func() {
 
 				It("allows all-device-backed SC in-memory with checkpointing disabled entirely", func() {
 					aeroCluster := testCluster.CreateAerospikeClusterPost640(
-						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointServerVersion),
+						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointPreviewServerVersion),
 					)
 					// No previewFeatures, no index-checkpoint-path — device-backed in-memory doesn't need it.
 					// Use a distinct device path — /test/dev/xvdf is already claimed by the "test" namespace.
@@ -1120,19 +1317,56 @@ var _ = Describe("AerospikeCluster validation", func() {
 				envtests.GlobalWarnings.Reset()
 			})
 
-			Context("negative", func() {
-				It("rejects setting advertise-ipv6", func() {
-					aeroCluster := testCluster.CreateDummyAerospikeCluster(clusterNamespacedName, 1)
+			Context("positive", func() {
+				It("allows setting advertise-ipv6", func() {
+					aeroCluster := testCluster.CreateDummyAerospikeCluster(clusterNamespacedName, 2)
 					aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyService].(map[string]interface{})["advertise-ipv6"] = true
+					setInitImageTag(aeroCluster, ipv6InitImageTag)
 
-					// Deploy cluster
+					Expect(envtests.K8sClient.Create(ctx, aeroCluster)).To(Succeed())
+				})
+
+				It("allows identical advertise-ipv6 rack overrides", func() {
+					aeroCluster := testCluster.CreateDummyAerospikeCluster(clusterNamespacedName, 2)
+					aeroCluster.Spec.RackConfig.Racks = testCluster.GetDummyRackConf(1, 2)
+
+					for idx := range aeroCluster.Spec.RackConfig.Racks {
+						aeroCluster.Spec.RackConfig.Racks[idx].InputAerospikeConfig = advertiseIPv6RackConfig()
+					}
+
+					setInitImageTag(aeroCluster, ipv6InitImageTag)
+
+					Expect(envtests.K8sClient.Create(ctx, aeroCluster)).To(Succeed())
+				})
+			})
+
+			Context("negative", func() {
+				It("rejects advertise-ipv6 differing across racks", func() {
+					aeroCluster := testCluster.CreateDummyAerospikeCluster(clusterNamespacedName, 2)
+					aeroCluster.Spec.RackConfig.Racks = testCluster.GetDummyRackConf(1, 2)
+					aeroCluster.Spec.RackConfig.Racks[0].InputAerospikeConfig = advertiseIPv6RackConfig()
+					setInitImageTag(aeroCluster, ipv6InitImageTag)
+
 					err := envtests.K8sClient.Create(ctx, aeroCluster)
 					Expect(err).To(HaveOccurred())
 
-					// Webhook response validation
 					envtests.NewStatusErrorMatcher().
 						WithMessageSubstrings(testutil.WebhookErrorPrefix,
-							"advertise-ipv6 is not supported").
+							"advertise-ipv6 value should be same across all racks").
+						Validate(err)
+				})
+
+				It("rejects advertise-ipv6 with init container older than 2.6.0", func() {
+					aeroCluster := testCluster.CreateDummyAerospikeCluster(clusterNamespacedName, 2)
+					aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyService].(map[string]interface{})["advertise-ipv6"] = true
+					setInitImageTag(aeroCluster, "aerospike-kubernetes-init:2.5.4")
+
+					err := envtests.K8sClient.Create(ctx, aeroCluster)
+					Expect(err).To(HaveOccurred())
+
+					envtests.NewStatusErrorMatcher().
+						WithMessageSubstrings(testutil.WebhookErrorPrefix,
+							"cannot use advertise-ipv6, init container version 2.5.4 is less than 2.6.0").
 						Validate(err)
 				})
 
@@ -2265,15 +2499,7 @@ var _ = Describe("AerospikeCluster validation", func() {
 				DescribeTable("rejects a load balancer address that is not an IP or FQDN",
 					func(address, field string) {
 						aeroCluster := testCluster.CreateDummyAerospikeCluster(clusterNamespacedName, 2)
-
-						policy := &aeroCluster.Spec.AerospikeNetworkPolicy
-						if field == "loadBalancerTLSAlternateAccessAddress" {
-							policy.TLSAlternateAccessType = asdbv1.AerospikeNetworkTypeNetworkLoadBalancer
-							policy.LoadBalancerTLSAlternateAccessAddress = address
-						} else {
-							policy.AlternateAccessType = asdbv1.AerospikeNetworkTypeNetworkLoadBalancer
-							policy.LoadBalancerAlternateAccessAddress = address
-						}
+						setNLBAddress(&aeroCluster.Spec.AerospikeNetworkPolicy, field, address)
 
 						err := envtests.K8sClient.Create(ctx, aeroCluster)
 						Expect(err).To(HaveOccurred())
@@ -2291,6 +2517,42 @@ var _ = Describe("AerospikeCluster validation", func() {
 					Entry("bracketed IPv6", "[2001:db8::1]", "loadBalancerAlternateAccessAddress"),
 					Entry("free text", "not a name", "loadBalancerAlternateAccessAddress"),
 				)
+
+				DescribeTable("rejects an IPv6 load balancer address without advertise-ipv6",
+					func(field string) {
+						// tlsAlternateAccess: networkLoadBalancer needs a TLS service port.
+						aeroCluster := testCluster.CreateBasicTLSCluster(clusterNamespacedName, 2)
+						setNLBAddress(&aeroCluster.Spec.AerospikeNetworkPolicy, field, "2001:db8::1")
+
+						err := envtests.K8sClient.Create(ctx, aeroCluster)
+						Expect(err).To(HaveOccurred())
+						envtests.NewStatusErrorMatcher().
+							WithMessageSubstrings(testutil.WebhookErrorPrefix, field, "is an IPv6 address", "advertise-ipv6").
+							Validate(err)
+					},
+					Entry("alternate access", "loadBalancerAlternateAccessAddress"),
+					Entry("TLS alternate access", "loadBalancerTLSAlternateAccessAddress"),
+				)
+
+				It("rejects turning advertise-ipv6 off while the load balancer address is IPv6", func() {
+					aeroCluster := testCluster.CreateDummyAerospikeCluster(clusterNamespacedName, 2)
+					setNLBAddress(&aeroCluster.Spec.AerospikeNetworkPolicy, "loadBalancerAlternateAccessAddress", "2001:db8::1")
+					setAdvertiseIPv6(aeroCluster, true)
+					setInitImageTag(aeroCluster, ipv6InitImageTag)
+					Expect(envtests.K8sClient.Create(ctx, aeroCluster)).To(Succeed())
+
+					current, err := testCluster.GetCluster(envtests.K8sClient, ctx, clusterNamespacedName)
+					Expect(err).ToNot(HaveOccurred())
+
+					setAdvertiseIPv6(current, false)
+
+					err = envtests.K8sClient.Update(ctx, current)
+					Expect(err).To(HaveOccurred())
+					envtests.NewStatusErrorMatcher().
+						WithMessageSubstrings(testutil.WebhookErrorPrefix, "loadBalancerAlternateAccessAddress",
+							"is an IPv6 address", "advertise-ipv6").
+						Validate(err)
+				})
 			})
 
 			Context("positive", func() {
@@ -2371,8 +2633,8 @@ var _ = Describe("AerospikeCluster validation", func() {
 						Equal("aerospike-nlb-tls.example.com"))
 				})
 
-				DescribeTable("accepts an IPv4 address, an IPv6 address, or an FQDN",
-					func(alternate, tls string, tlsNLB bool) {
+				DescribeTable("accepts an IPv4 address, an FQDN, or, with advertise-ipv6, an IPv6 address",
+					func(alternate, tls string, tlsNLB, advertiseIPv6 bool) {
 						aeroCluster := testCluster.CreateDummyAerospikeCluster(clusterNamespacedName, 2)
 						if tlsNLB {
 							// tlsAlternateAccess: networkLoadBalancer needs a TLS service port.
@@ -2390,6 +2652,11 @@ var _ = Describe("AerospikeCluster validation", func() {
 							policy.LoadBalancerTLSAlternateAccessAddress = tls
 						}
 
+						if advertiseIPv6 {
+							setAdvertiseIPv6(aeroCluster, true)
+							setInitImageTag(aeroCluster, ipv6InitImageTag)
+						}
+
 						Expect(envtests.K8sClient.Create(ctx, aeroCluster)).To(Succeed())
 
 						fetched, err := testCluster.GetCluster(envtests.K8sClient, ctx, clusterNamespacedName)
@@ -2400,11 +2667,11 @@ var _ = Describe("AerospikeCluster validation", func() {
 							Expect(fetched.Spec.AerospikeNetworkPolicy.LoadBalancerTLSAlternateAccessAddress).To(Equal(tls))
 						}
 					},
-					Entry("IPv4", "10.0.0.5", "", false),
-					Entry("IPv6", "2001:db8::1", "", false),
-					Entry("FQDN with trailing dot", "aerospike-nlb.example.com.", "", false),
-					Entry("TLS address only", "", "2001:db8::1", true),
-					Entry("both alternate and TLS addresses", "10.0.0.5", "aerospike-nlb-tls.example.com", true),
+					Entry("IPv4", "10.0.0.5", "", false, false),
+					Entry("IPv6 with advertise-ipv6", "2001:db8::1", "", false, true),
+					Entry("FQDN with trailing dot", "aerospike-nlb.example.com.", "", false, false),
+					Entry("TLS address only, IPv6 with advertise-ipv6", "", "2001:db8::1", true, true),
+					Entry("both alternate and TLS addresses", "10.0.0.5", "aerospike-nlb-tls.example.com", true, false),
 				)
 			})
 		})
@@ -2639,7 +2906,8 @@ var _ = Describe("AerospikeCluster validation", func() {
 				envtests.GlobalWarnings.Reset()
 
 				aeroCluster := testCluster.CreateAerospikeClusterPost640(
-					updateValidationClusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointServerVersion),
+					updateValidationClusterNamespacedName, 1,
+					testutil.GetEnterpriseImage(testutil.IndexCheckpointPreviewServerVersion),
 				)
 				setCheckpointPath(aeroCluster, indexCheckpointWorkdirPath)
 				aeroCluster.Spec.PreviewFeatures = []string{asdbv1.PreviewFeatureIndexCheckpoint}
@@ -2676,6 +2944,51 @@ var _ = Describe("AerospikeCluster validation", func() {
 				Expect(envtests.GlobalWarnings.Warnings).To(ContainElement(ContainSubstring("data-size changed")))
 			})
 
+			It("rejects an image upgrade to the index-checkpoint GA version while it is still listed in previewFeatures",
+				func() {
+					current, err := testCluster.GetCluster(envtests.K8sClient, ctx, updateValidationClusterNamespacedName)
+					Expect(err).ToNot(HaveOccurred())
+
+					current.Spec.Image = testutil.GetEnterpriseImage(testutil.IndexCheckpointGAServerVersion)
+
+					err = envtests.K8sClient.Update(ctx, current)
+					Expect(err).To(HaveOccurred())
+
+					envtests.NewStatusErrorMatcher().
+						WithMessageSubstrings(testutil.WebhookErrorPrefix,
+							"index-checkpoint", "is not a preview feature", "remove it from spec.previewFeatures").
+						Validate(err)
+				})
+
+			It("allows an image upgrade to the index-checkpoint GA version when previewFeatures drops it in the same update",
+				func() {
+					current, err := testCluster.GetCluster(envtests.K8sClient, ctx, updateValidationClusterNamespacedName)
+					Expect(err).ToNot(HaveOccurred())
+
+					current.Spec.Image = testutil.GetEnterpriseImage(testutil.IndexCheckpointGAServerVersion)
+					current.Spec.PreviewFeatures = nil
+
+					Expect(envtests.K8sClient.Update(ctx, current)).To(Succeed())
+
+					// Rolling back needs the opt-in again, in the same update as the image.
+					current, err = testCluster.GetCluster(envtests.K8sClient, ctx, updateValidationClusterNamespacedName)
+					Expect(err).ToNot(HaveOccurred())
+
+					current.Spec.Image = testutil.GetEnterpriseImage(testutil.IndexCheckpointPreviewServerVersion)
+
+					err = envtests.K8sClient.Update(ctx, current)
+					Expect(err).To(HaveOccurred())
+
+					envtests.NewStatusErrorMatcher().
+						WithMessageSubstrings(testutil.WebhookErrorPrefix,
+							"index-checkpoint-path", "not listed in spec.previewFeatures").
+						Validate(err)
+
+					current.Spec.PreviewFeatures = []string{asdbv1.PreviewFeatureIndexCheckpoint}
+
+					Expect(envtests.K8sClient.Update(ctx, current)).To(Succeed())
+				})
+
 			Context("when checkpointing is enabled for the first time", func() {
 				// Use a separate cluster without any SC in-memory namespace, so that
 				// stripping and re-adding index-checkpoint-path is always valid.
@@ -2687,7 +3000,7 @@ var _ = Describe("AerospikeCluster validation", func() {
 					envtests.GlobalWarnings.Reset()
 
 					aeroCluster := testCluster.CreateAerospikeClusterPost640(
-						firstTimeClusterNSN, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointServerVersion),
+						firstTimeClusterNSN, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointPreviewServerVersion),
 					)
 					setCheckpointPath(aeroCluster, indexCheckpointWorkdirPath)
 					aeroCluster.Spec.PreviewFeatures = []string{asdbv1.PreviewFeatureIndexCheckpoint}
@@ -2848,6 +3161,67 @@ var _ = Describe("AerospikeCluster validation", func() {
 						).
 						Validate(err)
 				})
+
+				It("rejects update that adds sindex-type mount not in storage config", func() {
+					aeroCluster := testCluster.CreateDummyAerospikeCluster(updateValidationClusterNamespacedName, 2)
+					aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyNamespace] = []interface{}{
+						apNamespaceMemoryDataSizeOnly("test", 2),
+					}
+
+					Expect(envtests.K8sClient.Create(ctx, aeroCluster)).To(Succeed())
+
+					current, err := testCluster.GetCluster(envtests.K8sClient, ctx, updateValidationClusterNamespacedName)
+					Expect(err).ToNot(HaveOccurred())
+
+					currentNamespaces := current.Spec.AerospikeConfig.Value[asdbv1.ConfKeyNamespace].([]interface{})
+					currentNamespaces[0] = apNamespaceDeviceWithIndexMounts("test", 2, asdbv1.ConfKeySindexType,
+						[]interface{}{"/mnt/sindex"})
+
+					err = envtests.K8sClient.Update(ctx, current)
+					Expect(err).To(HaveOccurred())
+
+					envtests.NewStatusErrorMatcher().
+						WithMessageSubstrings(
+							testutil.WebhookErrorPrefix,
+							"namespace sindex-type mount /mnt/sindex not found in Storage config",
+						).
+						Validate(err)
+				})
+			})
+		})
+
+		Context("while the cluster is being deleted", func() {
+			const holdFinalizer = "test.aerospike.com/hold"
+
+			var current *asdbv1.AerospikeCluster
+
+			BeforeEach(func() {
+				aeroCluster := testCluster.CreateDummyAerospikeCluster(updateValidationClusterNamespacedName, 2)
+				aeroCluster.Finalizers = []string{holdFinalizer}
+				Expect(envtests.K8sClient.Create(ctx, aeroCluster)).To(Succeed())
+				Expect(envtests.K8sClient.Delete(ctx, aeroCluster)).To(Succeed())
+
+				var err error
+
+				current, err = testCluster.GetCluster(envtests.K8sClient, ctx, updateValidationClusterNamespacedName)
+				Expect(err).ToNot(HaveOccurred())
+				Expect(current.DeletionTimestamp).ToNot(BeNil())
+			})
+
+			// Runs before the outer AfterEach, which waits for the cluster to be gone.
+			AfterEach(func() {
+				removeHoldFinalizer(ctx, updateValidationClusterNamespacedName)
+			})
+
+			It("rejects a spec change that fails validation", func() {
+				current.Spec.Image = "aerospike/aerospike-server-enterprise:5.0.0.0"
+
+				err := envtests.K8sClient.Update(ctx, current)
+				Expect(err).To(HaveOccurred())
+
+				envtests.NewStatusErrorMatcher().
+					WithMessageSubstrings(testutil.WebhookErrorPrefix, "image version 5.0.0.0 not supported").
+					Validate(err)
 			})
 		})
 
@@ -3000,4 +3374,38 @@ func setCheckpointPath(aeroCluster *asdbv1.AerospikeCluster, path string) {
 		},
 		Aerospike: &asdbv1.AerospikeServerVolumeAttachment{Path: path},
 	})
+}
+
+const ipv6InitImageTag = "aerospike-kubernetes-init:2.6.0"
+
+func setInitImageTag(aeroCluster *asdbv1.AerospikeCluster, nameAndTag string) {
+	aeroCluster.Spec.PodSpec.AerospikeInitContainerSpec = &asdbv1.AerospikeInitContainerSpec{
+		ImageNameAndTag: nameAndTag,
+	}
+}
+
+func setAdvertiseIPv6(aeroCluster *asdbv1.AerospikeCluster, enabled bool) {
+	aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyService].(map[string]interface{})[asdbv1.ConfKeyAdvertiseIPv6] =
+		enabled
+}
+
+// setNLBAddress selects networkLoadBalancer for the alternate access type the address field belongs to.
+func setNLBAddress(policy *asdbv1.AerospikeNetworkPolicy, field, address string) {
+	if field == "loadBalancerTLSAlternateAccessAddress" {
+		policy.TLSAlternateAccessType = asdbv1.AerospikeNetworkTypeNetworkLoadBalancer
+		policy.LoadBalancerTLSAlternateAccessAddress = address
+
+		return
+	}
+
+	policy.AlternateAccessType = asdbv1.AerospikeNetworkTypeNetworkLoadBalancer
+	policy.LoadBalancerAlternateAccessAddress = address
+}
+
+func advertiseIPv6RackConfig() *asdbv1.AerospikeConfigSpec {
+	return &asdbv1.AerospikeConfigSpec{
+		Value: map[string]interface{}{
+			asdbv1.ConfKeyService: map[string]interface{}{asdbv1.ConfKeyAdvertiseIPv6: true},
+		},
+	}
 }

@@ -25,7 +25,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	as "github.com/aerospike/aerospike-client-go/v8"
-	astypes "github.com/aerospike/aerospike-client-go/v8/types"
 	asdbv1 "github.com/aerospike/aerospike-kubernetes-operator/v4/api/v1"
 	"github.com/aerospike/aerospike-kubernetes-operator/v4/pkg/utils"
 	"github.com/aerospike/aerospike-kubernetes-operator/v4/test"
@@ -36,12 +35,12 @@ import (
 const (
 	baseEnterpriseImage = "aerospike/aerospike-server-enterprise"
 	wrongImage          = "wrong-image"
-	nextServerVersion   = "8.2.0.0_20260922T013045Z" // Get latest server timestamp tag from dockerhub
-	latestServerVersion = "8.2.0.0"
+	nextServerVersion   = "8.2.1.0-82_20261210T001415Z" // Get latest server timestamp tag from dockerhub
+	latestServerVersion = "8.2.1.0"
 	invalidVersion      = "3.0.0.4"
 	post6Version        = "7.0.0.0"
 	version6            = "6.0.0.5"
-	latestSchemaVersion = "8.2.0"
+	latestSchemaVersion = "8.2.1"
 	testClusterSize     = 4
 )
 
@@ -1902,31 +1901,23 @@ func CheckBulkDataInCluster(
 
 	found := 0
 
+	// Reads go over the external network; the default ~1 s total timeout counts slow reads as missing.
+	// The socket timeout lets a hung attempt retry instead of using up the whole budget.
+	rp := as.NewPolicy()
+	rp.TotalTimeout = 10 * time.Second
+	rp.SocketTimeout = 3 * time.Second
+	rp.MaxRetries = 5
+
 	for i := 0; i < numKeys; i++ {
 		key, keyErr := as.NewKey(namespace, "testset", "testkey"+strconv.Itoa(i))
 		if keyErr != nil {
 			return found, fmt.Errorf("create key %d: %w", i, keyErr)
 		}
 
-		// A not-found key is a miss; the caller asserts on the total. Other errors
-		// (timeouts, connection resets) are retried so they are not counted as misses.
-		var (
-			record *as.Record
-			getErr as.Error
-		)
-
-		for range 3 {
-			record, getErr = asClient.Get(nil, key)
-			if getErr == nil || getErr.Matches(astypes.KEY_NOT_FOUND_ERROR) {
-				break
-			}
-
-			time.Sleep(time.Second)
-		}
-
-		if getErr != nil && !getErr.Matches(astypes.KEY_NOT_FOUND_ERROR) {
-			return found, fmt.Errorf("read key %d: %w", i, getErr)
-		}
+		// A read miss surfaces either as an error or as a nil record depending on the
+		// client's policy; both mean "not there", and neither is a test failure on its
+		// own — the caller asserts on the total.
+		record, getErr := asClient.Get(rp, key)
 
 		if getErr != nil || record == nil {
 			continue

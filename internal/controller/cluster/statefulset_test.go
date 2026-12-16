@@ -32,6 +32,8 @@ import (
 	"github.com/aerospike/aerospike-kubernetes-operator/v4/internal/controller/common"
 )
 
+const podIPsEnvVar = "MY_POD_IPS"
+
 func replicaCount(n int32) *int32 { return &n }
 
 func podWithServerArgs(args []string) *corev1.Pod {
@@ -503,4 +505,51 @@ func TestIsPreviewFeaturesUpdated(t *testing.T) {
 			assert.Equal(t, tc.want, isPreviewFeaturesUpdated(tc.desiredArgs, tc.pod))
 		})
 	}
+}
+
+// TestUpdateReservedContainersEnv checks that updating a StatefulSet sets the same env vars as
+// creating one, so a StatefulSet created by an older operator gets env vars added since.
+func TestUpdateReservedContainersEnv(t *testing.T) {
+	const stsName = "aerocluster-1"
+
+	r := newDefaultReconciler(t)
+
+	// As an operator without MY_POD_IPS created it, plus an env var added by hand.
+	staleEnv := []corev1.EnvVar{
+		newSTSEnvVar("MY_POD_IP", "status.podIP"),
+		newSTSEnvVarStatic("ADDED_BY_HAND", "true"),
+	}
+
+	st := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{Name: stsName},
+		Spec: appsv1.StatefulSetSpec{
+			Template: corev1.PodTemplateSpec{
+				Spec: corev1.PodSpec{
+					InitContainers: []corev1.Container{
+						{Name: "user-init", Env: staleEnv},
+						{Name: asdbv1.AerospikeInitContainerName, Env: staleEnv},
+					},
+					Containers: []corev1.Container{
+						{Name: asdbv1.AerospikeServerContainerName, Env: staleEnv},
+						{Name: "sidecar", Env: staleEnv},
+					},
+				},
+			},
+		},
+	}
+
+	r.updateReservedContainers(st)
+
+	podSpec := &st.Spec.Template.Spec
+
+	assert.Equal(t, r.podEnv(), podSpec.Containers[0].Env)
+	assert.Equal(t, r.initContainerEnv(stsName), podSpec.InitContainers[1].Env)
+
+	assert.Contains(t, podSpec.Containers[0].Env, newSTSEnvVar(podIPsEnvVar, "status.podIPs"))
+	assert.Contains(t, podSpec.InitContainers[1].Env, newSTSEnvVar(podIPsEnvVar, "status.podIPs"))
+	assert.Contains(t, podSpec.InitContainers[1].Env, newSTSEnvVarStatic("CONFIG_MAP_NAME", stsName))
+
+	// Only the operator's own containers are touched.
+	assert.Equal(t, staleEnv, podSpec.InitContainers[0].Env)
+	assert.Equal(t, staleEnv, podSpec.Containers[1].Env)
 }

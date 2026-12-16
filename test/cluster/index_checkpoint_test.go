@@ -10,6 +10,7 @@ import (
 	operatorUtils "github.com/aerospike/aerospike-kubernetes-operator/v4/pkg/utils"
 	"github.com/aerospike/aerospike-kubernetes-operator/v4/test"
 	"github.com/aerospike/aerospike-kubernetes-operator/v4/test/testutil"
+	lib "github.com/aerospike/aerospike-management-lib"
 	"github.com/aerospike/aerospike-management-lib/deployment"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -149,7 +150,11 @@ var _ = Describe(
 		It("Should checkpoint during image upgrade", func() {
 			By("Deploying the cluster with index-checkpoint enabled")
 
-			aeroCluster := createIndexCheckpointCluster(clusterNamespacedName)
+			// Starts on the first version that has the feature, where it is still a preview
+			// feature, so that an upgrade image at or past GA takes the cluster across the graduation.
+			aeroCluster := createIndexCheckpointClusterWithImage(
+				clusterNamespacedName, testutil.GetEnterpriseImage(testutil.IndexCheckpointPreviewServerVersion),
+			)
 			Expect(DeployCluster(k8sClient, ctx, aeroCluster)).ToNot(HaveOccurred())
 
 			aeroCluster, err := getCluster(k8sClient, ctx, clusterNamespacedName)
@@ -159,7 +164,10 @@ var _ = Describe(
 
 			By("Upgrading the image — the checkpoint must carry the data across")
 
-			aeroCluster.Spec.Image = testutil.IndexCheckpointUpgradeImage
+			// The opt-in has to change in the same update as the image: a GA server refuses
+			// to start with index-checkpoint in --preview, and the webhook rejects it.
+			aeroCluster.Spec.Image = testutil.GetEnterpriseImage(testutil.IndexCheckpointGAServerVersion)
+			aeroCluster.Spec.PreviewFeatures = indexCheckpointPreviewFeatures(aeroCluster.Spec.Image)
 
 			applyAndExpectCheckpoint(ctx, aeroCluster, []string{ckptNsName, testNsName})
 
@@ -444,20 +452,28 @@ func applyAndExpectCheckpoint(
 
 	Expect(updateClusterWithNoWait(k8sClient, ctx, aeroCluster)).ToNot(HaveOccurred())
 
-	expectCheckpoint(aeroCluster, nil, wantNamespaces)
+	parked := expectCheckpoint(aeroCluster, nil, wantNamespaces)
 
 	Expect(waitForAerospikeCluster(
 		k8sClient, ctx, aeroCluster, int(aeroCluster.Spec.Size), retryInterval,
 		getTimeout(aeroCluster.Spec.Size),
 		[]asdbv1.AerospikeClusterPhase{asdbv1.AerospikeClusterCompleted},
 	)).ToNot(HaveOccurred())
+
+	// The server deletes checkpoint files once it has loaded them. Files only: the PVC root
+	// can hold lost+found and empty per-namespace directories.
+	Eventually(func() error {
+		return execInPodContainer(parked.Namespace, parked.Name, asdbv1.AerospikeServerContainerName,
+			[]string{"sh", "-c", "test -z \"$(find " + ckptPath + " -type f ! -path '*/lost+found/*' -print -quit)\""})
+	}, 2*time.Minute, 5*time.Second).ToNot(HaveOccurred(),
+		"checkpoint files under %s were not consumed on the restarted Pod %s", ckptPath, parked.Name)
 }
 
-// expectCheckpoint catches a pod while it is still holding its checkpoint park and asserts
-// what the server says it saved.
+// expectCheckpoint catches a pod while its checkpoint is being written or held in the park,
+// asserts what the server says it saved, and returns that pod.
 func expectCheckpoint(
 	aeroCluster *asdbv1.AerospikeCluster, podNames sets.Set[string], wantNamespaces []string,
-) {
+) *corev1.Pod {
 	GinkgoHelper()
 
 	var (
@@ -490,15 +506,32 @@ func expectCheckpoint(
 
 		pkgLog.Info("Checkpoint response resp", "resp", resp, "error", err)
 
-		return err == nil && resp.IsParked
+		if err != nil {
+			return false
+		}
+
+		// Accept the copy as well as the park: the park alone can end before a 2 s poll sees it.
+		if resp.IsParked {
+			return true
+		}
+
+		for _, status := range resp.Namespaces {
+			if status.State == deployment.CheckpointStateCopying && status.FilesTotal > 0 {
+				return true
+			}
+		}
+
+		return false
 	}, 5*time.Minute, 2*time.Second).Should(BeTrue(),
-		"no Pod in %v ever reported an index-checkpoint park that the server confirmed",
+		"no Pod in %v ever reported an index-checkpoint save that the server confirmed",
 		podNames.UnsortedList())
 
 	got := sets.KeySet(resp.Namespaces).UnsortedList()
 	Expect(got).To(ConsistOf(wantNamespaces),
 		"checkpoint-status on parked Pod %s reported %v, expected exactly %v",
 		parked.Name, got, wantNamespaces)
+
+	return parked
 }
 
 // applyAndExpectNoCheckpoint applies an already-mutated spec and asserts that NO pod parks while the rollout runs.
@@ -638,9 +671,14 @@ func expectRecords(ctx goctx.Context, clusterNamespacedName types.NamespacedName
 // createIndexCheckpointCluster builds a 2-node cluster with the index-checkpoint
 // feature enabled and a pure in-memory namespace at RF=1 alongside the device backed namespace.
 func createIndexCheckpointCluster(clusterNamespacedName types.NamespacedName) *asdbv1.AerospikeCluster {
-	aeroCluster := CreateAerospikeClusterPost640(
-		clusterNamespacedName, 2, testutil.LatestEnterpriseImage,
-	)
+	return createIndexCheckpointClusterWithImage(clusterNamespacedName, testutil.LatestEnterpriseImage)
+}
+
+// createIndexCheckpointClusterWithImage is createIndexCheckpointCluster on a given server image.
+func createIndexCheckpointClusterWithImage(
+	clusterNamespacedName types.NamespacedName, image string,
+) *asdbv1.AerospikeCluster {
+	aeroCluster := CreateAerospikeClusterPost640(clusterNamespacedName, 2, image)
 
 	nsConf := getNonSCInMemoryNamespaceConfig(ckptNsName)
 	nsConf[asdbv1.ConfKeyReplicationFactor] = 1
@@ -651,7 +689,7 @@ func createIndexCheckpointCluster(clusterNamespacedName types.NamespacedName) *a
 	svc := aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyService].(map[string]interface{})
 	svc[asdbv1.ConfKeyServiceIndexCheckpointPath] = ckptPath
 
-	aeroCluster.Spec.PreviewFeatures = []string{asdbv1.PreviewFeatureIndexCheckpoint}
+	aeroCluster.Spec.PreviewFeatures = indexCheckpointPreviewFeatures(image)
 
 	aeroCluster.Spec.Storage.Volumes = append(aeroCluster.Spec.Storage.Volumes,
 		checkpointVolume("index-ckpt", ckptPath),
@@ -670,7 +708,7 @@ func createAllFlashCheckpointCluster(clusterNamespacedName types.NamespacedName)
 	svc := aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyService].(map[string]any)
 	svc[asdbv1.ConfKeyServiceIndexCheckpointPath] = ckptPath
 
-	aeroCluster.Spec.PreviewFeatures = []string{asdbv1.PreviewFeatureIndexCheckpoint}
+	aeroCluster.Spec.PreviewFeatures = indexCheckpointPreviewFeatures(aeroCluster.Spec.Image)
 
 	aeroCluster.Spec.Storage.Volumes = append(aeroCluster.Spec.Storage.Volumes,
 		checkpointVolume("index-ckpt", ckptPath),
@@ -689,6 +727,27 @@ func createAllFlashCheckpointCluster(clusterNamespacedName types.NamespacedName)
 	)
 
 	return aeroCluster
+}
+
+// indexCheckpointPreviewFeatures returns the spec.previewFeatures a checkpoint cluster needs on
+// the given server image: the index-checkpoint opt-in while the feature is a preview feature,
+// and nothing from the version where it is GA, which rejects the name.
+func indexCheckpointPreviewFeatures(image string) []string {
+	GinkgoHelper()
+
+	version, err := asdbv1.GetImageVersion(image)
+	Expect(err).ToNot(HaveOccurred())
+
+	gaVersion := asdbv1.PreviewFeatureVersions[asdbv1.PreviewFeatureIndexCheckpoint].GAVersion
+
+	val, err := lib.CompareVersions(version, gaVersion)
+	Expect(err).ToNot(HaveOccurred())
+
+	if val >= 0 {
+		return nil
+	}
+
+	return []string{asdbv1.PreviewFeatureIndexCheckpoint}
 }
 
 // checkpointVolume is the durable per-pod volume backing index-checkpoint-path.
