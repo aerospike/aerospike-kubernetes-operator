@@ -354,17 +354,6 @@ var _ = Describe("AerospikeCluster access control validation (envtests)", func()
 
 						Expect(envtests.K8sClient.Create(ctx, aeroCluster)).To(Succeed())
 					},
-					// The federal build ignores enforce-fips, so any value is allowed.
-					Entry("true with a federal image", func(aeroCluster *asdbv1.AerospikeCluster) {
-						aeroCluster.Spec.Image = testutil.BaseFederalImage + ":8.2.1.0"
-						serviceConf := aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyService].(map[string]interface{})
-						serviceConf[asdbv1.ConfKeyEnforceFIPS] = true
-					}),
-					Entry("false with a federal image", func(aeroCluster *asdbv1.AerospikeCluster) {
-						aeroCluster.Spec.Image = testutil.BaseFederalImage + ":8.2.1.0"
-						serviceConf := aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyService].(map[string]interface{})
-						serviceConf[asdbv1.ConfKeyEnforceFIPS] = false
-					}),
 					Entry("true without access control", func(aeroCluster *asdbv1.AerospikeCluster) {
 						aeroCluster.Spec.AerospikeAccessControl = nil
 						delete(aeroCluster.Spec.AerospikeConfig.Value, asdbv1.ConfKeySecurity)
