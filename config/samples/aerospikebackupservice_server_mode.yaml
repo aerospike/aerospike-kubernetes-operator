@@ -2,7 +2,9 @@
 # only starts and follows the server's backup and restore jobs.
 #
 # Requirements:
-# - The AerospikeCluster is started with the preview feature, spec.previewFeatures: ["backup-restore"].
+# - The AerospikeCluster runs server 8.2.1.0 or later with spec.previewFeatures: ["backup-restore"], and the user the
+#   backup service connects as has the backup-admin, restore-admin and truncate roles.
+#   See server_backup_restore_cluster_cr.yaml.
 # - Every Aerospike pod has its own access to the S3 bucket. The backup service passes no credentials to the server.
 # - The backup service can list, read and delete objects in the bucket: it lists and reads the backups, and deletes
 #   them when a retention policy is set.

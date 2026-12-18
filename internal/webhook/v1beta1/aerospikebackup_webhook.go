@@ -190,7 +190,7 @@ func validateBackupConfig(reader client.Reader, backup *asdbv1beta1.AerospikeBac
 
 	// Validate on-demand backup
 	if len(backup.Spec.OnDemandBackups) > 0 {
-		if _, ok := backupSvcConfig.BackupRoutines[backup.Spec.OnDemandBackups[0].RoutineName]; !ok {
+		if _, ok := backupSvcConfig.BackupRoutines[dto.RoutineName(backup.Spec.OnDemandBackups[0].RoutineName)]; !ok {
 			return fmt.Errorf("invalid onDemand config, backup routine %s not found",
 				backup.Spec.OnDemandBackups[0].RoutineName)
 		}
@@ -342,7 +342,7 @@ func getValidatedBackupRoutines(
 	backupConfig map[string]interface{},
 	aeroClusters map[string]*dto.AerospikeCluster,
 	backupNsNm types.NamespacedName,
-) (map[string]*dto.BackupRoutine, error) {
+) (map[dto.RoutineName]*dto.BackupRoutine, error) {
 	if _, ok := backupConfig[asdbv1beta1.BackupRoutinesKey]; !ok {
 		return nil, fmt.Errorf("backup-routines field is required in backup config")
 	}
@@ -357,7 +357,7 @@ func getValidatedBackupRoutines(
 		return nil, rErr
 	}
 
-	backupRoutines := make(map[string]*dto.BackupRoutine)
+	backupRoutines := make(map[dto.RoutineName]*dto.BackupRoutine)
 
 	if err := yaml.UnmarshalStrict(routineBytes, &backupRoutines); err != nil {
 		return nil, err
@@ -371,7 +371,7 @@ func getValidatedBackupRoutines(
 	// 1. if the correct format name is given
 	// 2. if only correct aerospike cluster (the one referred in Backup CR) is used in backup routines
 	for routineName, routine := range backupRoutines {
-		if err := validateName(asdbv1beta1.NamePrefix(backupNsNm), routineName); err != nil {
+		if err := validateName(asdbv1beta1.NamePrefix(backupNsNm), string(routineName)); err != nil {
 			return nil, fmt.Errorf("invalid backup routine name %s, %s", routineName, err.Error())
 		}
 
@@ -385,7 +385,7 @@ func getValidatedBackupRoutines(
 
 func updateValidateBackupSvcConfig(
 	clusters map[string]*dto.AerospikeCluster,
-	routines map[string]*dto.BackupRoutine,
+	routines map[dto.RoutineName]*dto.BackupRoutine,
 	backupSvcConfig *dto.Config,
 ) error {
 	if len(backupSvcConfig.AerospikeClusters) == 0 {
@@ -397,7 +397,7 @@ func updateValidateBackupSvcConfig(
 	}
 
 	if len(backupSvcConfig.BackupRoutines) == 0 {
-		backupSvcConfig.BackupRoutines = make(map[string]*dto.BackupRoutine)
+		backupSvcConfig.BackupRoutines = make(map[dto.RoutineName]*dto.BackupRoutine)
 	}
 
 	for name, routine := range routines {

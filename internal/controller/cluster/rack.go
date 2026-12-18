@@ -1683,9 +1683,8 @@ func (r *SingleClusterReconciler) isRackStorageUpdatedInAeroCluster(
 		containerAttachments = append(containerAttachments, volume.Sidecars...)
 
 		if volume.Aerospike != nil {
-			// Workdir volume is always mounted as subPath volumes for smd and usr subPath.
-			// So, we need to handle workdir volume mount separately here.
-			// Add different subPath volume mounts for workdir volume for storage update check
+			// The workdir volume is mounted as smd and usr subPaths, plus restore with the backup-restore preview,
+			// so compare against those subPath mounts for the storage update check.
 			if volume.Aerospike.Path == workDir {
 				containerAttachments = append(
 					containerAttachments,
@@ -1864,7 +1863,7 @@ func (r *SingleClusterReconciler) isVolumeAttachmentAddedOrUpdated(
 			}
 
 			// This is to support backward compatibility for workdir volume mounts which were mounted directly
-			// on workdir path earlier. Now we are mounting smd and usr subPath of workdir volume.
+			// on workdir path earlier. Now we mount the smd, usr and (with the backup-restore preview) restore subPaths.
 			// This condition will be true only for older existing clusters.
 			// No need to check the mount options for this case as this is only for backward compatibility.
 			if (attachment.Path == filepath.Join(workDir, asdbv1.WorkDirSubPathSmd) ||

@@ -18,6 +18,11 @@ const (
 
 	// BackupServiceServerModeImage is the first backup service version with backup-mode server.
 	BackupServiceServerModeImage = "aerospike/aerospike-backup-service:" + asdbv1beta1.BackupSvcServerModeMinVersion
+	// BackupServiceServerModeDevImage is a dev build of the backup service with backup-mode server, used by the
+	// integration tests. The tag gives the operator the version, the digest pins the build.
+	// TODO: switch to BackupServiceServerModeImage once ABS 3.8.0 is released.
+	BackupServiceServerModeDevImage = "shubh99/aerospike-backup-service:3.8.0-dev-2dcc2024" +
+		"@sha256:e152893c2ce673e60d9e9587fd7462dee225bc138ad01ff40620d9ff955a85b5"
 	// ServerModeStorage is the name of the S3 storage in BackupServiceServerModeConfig.
 	ServerModeStorage = "s3"
 )
