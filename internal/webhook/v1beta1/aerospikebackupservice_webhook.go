@@ -213,7 +213,7 @@ func validateBackupServiceConfig(
 	// before the controller creates it, so its config is validated alone.
 	var (
 		clusters map[string]*dto.AerospikeCluster
-		routines map[string]*dto.BackupRoutine
+		routines map[dto.RoutineName]*dto.BackupRoutine
 	)
 
 	fullConfig, err := getBackupServiceFullConfig(reader, backupSvc.Name, backupSvc.Namespace)

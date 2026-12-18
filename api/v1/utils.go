@@ -112,6 +112,8 @@ const (
 	ConfigKeyCgroupMemTracking        = "cgroup-mem-tracking"
 	ConfKeyMigrateFillDelay           = "migrate-fill-delay"
 	ConfKeyServiceIndexCheckpointPath = "index-checkpoint-path"
+	ConfKeyServiceMaxBackupThreads    = "max-backup-threads"
+	ConfKeyServiceMaxRestoreThreads   = "max-restore-threads"
 	ConfKeyAdvertiseIPv6              = "advertise-ipv6"
 
 	// Defaults.
