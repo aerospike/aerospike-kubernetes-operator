@@ -640,6 +640,46 @@ type SchedulingPolicy struct { //nolint:govet // for readability
 	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
 }
 
+// RevisionUpdateStrategy is how a rack revision change replaces pods.
+// +kubebuilder:validation:Enum=ScaleDownFirst;ScaleUpFirst
+type RevisionUpdateStrategy string
+
+const (
+	// RevisionUpdateScaleDownFirst removes a batch of old-revision pods before adding
+	// new-revision pods. One rack at a time. This is the default.
+	RevisionUpdateScaleDownFirst RevisionUpdateStrategy = "ScaleDownFirst"
+
+	// RevisionUpdateScaleUpFirst adds a batch of new-revision pods, waits for them to be
+	// ready, then removes that many old-revision pods. One rack at a time.
+	RevisionUpdateScaleUpFirst RevisionUpdateStrategy = "ScaleUpFirst"
+)
+
+// IsScaleUpFirst reports whether a revision change adds new pods before removing old ones.
+func (s RevisionUpdateStrategy) IsScaleUpFirst() bool {
+	return s == RevisionUpdateScaleUpFirst
+}
+
+// RevisionUpdate configures how a rack revision change replaces pods.
+type RevisionUpdate struct {
+	// BatchSize is the number or percentage of pods per rack replaced in one step of a rack
+	// revision change. A percentage is of the rack's target size, rounded up.
+	// When unset: ScaleDownFirst uses rollingUpdateBatchSize, so existing clusters keep their
+	// batch size; ScaleUpFirst uses 1.
+	// Allowed with any number of racks.
+	// +optional
+	BatchSize *intstr.IntOrString `json:"batchSize,omitempty"`
+
+	// Strategy is how a rack revision change replaces pods.
+	// ScaleDownFirst (default): one rack at a time; a batch of old-revision pods is removed
+	// before new-revision pods are added, so the rack dips below its target size.
+	// ScaleUpFirst: one rack at a time; each step adds a batch of new-revision pods and, once
+	// they are ready, removes that many old-revision pods. The rack never goes below its
+	// target size. It needs spare CPU, memory, and volumes for the extra pods.
+	// None of the strategies checks the 256-node Aerospike cluster limit.
+	// +optional
+	Strategy RevisionUpdateStrategy `json:"strategy,omitempty"`
+}
+
 // RackConfig specifies all racks and related policies
 type RackConfig struct { //nolint:govet // for readability
 	// List of Aerospike namespaces for which rack feature will be enabled
@@ -666,6 +706,11 @@ type RackConfig struct { //nolint:govet // for readability
 	// +optional
 	EnableParallelScaleDownAcrossRacks *bool `json:"enableParallelScaleDownAcrossRacks,omitempty"`
 
+	// RevisionUpdate configures how a rack revision change replaces pods: the strategy and
+	// the number of pods per rack in each step.
+	// +optional
+	RevisionUpdate *RevisionUpdate `json:"revisionUpdate,omitempty"`
+
 	// MaxIgnorablePods is the maximum number/percentage of pending/failed pods in a rack that are ignored while
 	// assessing cluster stability. Pods identified using this value are not considered part of the cluster.
 	// Additionally, in SC mode clusters, these pods are removed from the roster.
@@ -677,6 +722,45 @@ type RackConfig struct { //nolint:govet // for readability
 	// This makes sure that later on, all pods are properly counted when evaluating the cluster stability.
 	// +optional
 	MaxIgnorablePods *intstr.IntOrString `json:"maxIgnorablePods,omitempty"`
+}
+
+// GetRevisionUpdateStrategy returns the rack revision update strategy, ScaleDownFirst when unset.
+func (rc *RackConfig) GetRevisionUpdateStrategy() RevisionUpdateStrategy {
+	if rc.RevisionUpdate == nil || rc.RevisionUpdate.Strategy == "" {
+		return RevisionUpdateScaleDownFirst
+	}
+
+	return rc.RevisionUpdate.Strategy
+}
+
+// GetRevisionUpdateBatchCount resolves GetRevisionUpdateBatchSize against a rack's target:
+// the number of pods per rack in one step of a revision change. A percentage rounds up, and
+// the result is at least 1, so unset, 0 and small percentages all mean one pod.
+func (rc *RackConfig) GetRevisionUpdateBatchCount(target int32) int32 {
+	value, _ := intstr.GetScaledValueFromIntOrPercent(rc.GetRevisionUpdateBatchSize(), int(target), true)
+
+	return max(int32(value), 1) //nolint:gosec // a pod count scaled from an int32 target
+}
+
+// HasRevisionUpdateBatchSize reports whether revisionUpdate.batchSize is set.
+func (rc *RackConfig) HasRevisionUpdateBatchSize() bool {
+	return rc.RevisionUpdate != nil && rc.RevisionUpdate.BatchSize != nil
+}
+
+// GetRevisionUpdateBatchSize returns the setting that sizes one step of a rack revision
+// change: revisionUpdate.batchSize when set; otherwise rollingUpdateBatchSize for
+// ScaleDownFirst, which keeps the batch size existing clusters already have; otherwise nil,
+// which callers treat as one pod.
+func (rc *RackConfig) GetRevisionUpdateBatchSize() *intstr.IntOrString {
+	if rc.HasRevisionUpdateBatchSize() {
+		return rc.RevisionUpdate.BatchSize
+	}
+
+	if rc.GetRevisionUpdateStrategy().IsScaleUpFirst() {
+		return nil
+	}
+
+	return rc.RollingUpdateBatchSize
 }
 
 // Rack specifies single rack config

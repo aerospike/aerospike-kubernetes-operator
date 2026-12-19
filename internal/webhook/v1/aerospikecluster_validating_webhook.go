@@ -1167,8 +1167,10 @@ func validateConcurrentRackRevisions(oldObj, newObj *asdbv1.AerospikeCluster) er
 // The sizing inputs are spec-only: newObj.Spec.Size, the rack count and the batch describe
 // the cluster the user is asking for, which is the topology the reconciler will roll. The
 // gate additionally reads oldObj.Status.RackConfig so an in-flight migration keeps the
-// check armed. Size 1 is rejected in AP and SC. The replication-factor <= 1, survivors
-// floor and roster-majority checks are SC only (pkg/validation already allows AP size < RF).
+// check armed. SC replication-factor <= 1 is rejected for both strategies and any batch.
+// Size 1 is rejected in AP and SC, and the survivors floor and roster-majority checks are
+// SC only (pkg/validation already allows AP size < RF); those three apply to ScaleDownFirst
+// only.
 // The worst batch is the first rack: DistributeItems always gives it the most pods.
 func validateRackRevisionChange(oldObj, newObj *asdbv1.AerospikeCluster) error {
 	const notAllowed = "rack revision change is not allowed"
@@ -1201,28 +1203,39 @@ func validateRackRevisionChange(oldObj, newObj *asdbv1.AerospikeCluster) error {
 		return nil
 	}
 
-	// AP and SC: replacing the only node takes the cluster down.
-	if newObj.Spec.Size == 1 {
+	rackConfig := &newObj.Spec.RackConfig
+	scaleUpFirst := rackConfig.GetRevisionUpdateStrategy().IsScaleUpFirst()
+
+	// AP and SC, ScaleDownFirst only: replacing the only node takes the cluster down.
+	if !scaleUpFirst && newObj.Spec.Size == 1 {
 		return fmt.Errorf("%s: spec.size is 1, so the only node would go down", notAllowed)
 	}
 
 	leaving := podsLeavingFirstRack(newObj)
 	survivors := newObj.Spec.Size - leaving
 
-	// Rejecting on the first namespace that breaks a rule means survivors have to
-	// satisfy every namespace.
-	for nsName, conf := range getNsConfForNamespaces(&newObj.Spec.RackConfig) {
-		// The remaining floors are SC only: AP has no roster and drains to survivors before each pod is removed.
+	// Rejecting on the first namespace that breaks a rule means every namespace has to
+	// satisfy every rule. All rules are SC only: AP has no roster and drains to survivors
+	// before each pod is removed.
+	for nsName, conf := range getNsConfForNamespaces(rackConfig) {
 		if !conf.scEnabled {
 			continue
 		}
 
-		// The leaving pod is the only roster-master for its partitions, so scale-down rolls back.
+		// Both strategies, whatever the batch: every old pod is the only roster-master for
+		// some partitions, even after new pods join, so removing it makes them unavailable
+		// and scale-down rolls back.
 		if conf.replicationFactor <= 1 {
 			return fmt.Errorf(
 				"%s: namespace %q has replication-factor %d, so no replica remains while pods are replaced",
 				notAllowed, nsName, conf.replicationFactor,
 			)
+		}
+
+		// Scale-up-first keeps the live count at or above spec.size. The floors below
+		// assume a batch of pods leaves before any new pod exists.
+		if scaleUpFirst {
+			continue
 		}
 
 		if int(survivors) < conf.replicationFactor {
@@ -1316,24 +1329,13 @@ func podsLeavingFirstRack(cluster *asdbv1.AerospikeCluster) int32 {
 		firstRackSize++
 	}
 
-	return clampedBatch(cluster.Spec.RackConfig.RollingUpdateBatchSize, firstRackSize)
+	return clampedBatch(&cluster.Spec.RackConfig, firstRackSize)
 }
 
-// clampedBatch resolves rollingUpdateBatchSize against a rack size. Round-up matches
-// the reconciler replica step; unset becomes 1; result is capped at the rack size.
-// Callers must pass base >= 1.
-func clampedBatch(batch *intstr.IntOrString, base int32) int32 {
-	value, _ := intstr.GetScaledValueFromIntOrPercent(batch, int(base), true)
-
-	if value >= int(base) {
-		return base
-	}
-
-	if value < 1 {
-		return 1
-	}
-
-	return int32(value) //nolint:gosec // above zero and below base, itself an int32 pod count
+// clampedBatch is the revision batch for a rack of base pods, as the reconciler resolves it,
+// capped at the rack size. Callers must pass base >= 1.
+func clampedBatch(rackConfig *asdbv1.RackConfig, base int32) int32 {
+	return min(rackConfig.GetRevisionUpdateBatchCount(base), base)
 }
 
 // TODO: FIX
@@ -1547,12 +1549,20 @@ func validateRackConfig(aslog logr.Logger, cluster *asdbv1.AerospikeCluster,
 	}
 
 	// Validate batch upgrade/restart param
-	if err := validateBatchSize(cluster.Spec.RackConfig.RollingUpdateBatchSize, true, cluster); err != nil {
+	if err := validateBatchSize(
+		cluster.Spec.RackConfig.RollingUpdateBatchSize, "spec.rackConfig.rollingUpdateBatchSize", true, cluster,
+	); err != nil {
 		return warnings, err
 	}
 
 	// Validate batch scaleDown param
-	if err := validateBatchSize(cluster.Spec.RackConfig.ScaleDownBatchSize, false, cluster); err != nil {
+	if err := validateBatchSize(
+		cluster.Spec.RackConfig.ScaleDownBatchSize, "spec.rackConfig.scaleDownBatchSize", false, cluster,
+	); err != nil {
+		return warnings, err
+	}
+
+	if err := validateRevisionUpdateBatchSize(cluster); err != nil {
 		return warnings, err
 	}
 
@@ -2851,20 +2861,26 @@ func validateLoadBalancerAddress(address, fieldName string, advertiseIPv6 bool) 
 	return fmt.Errorf("%s %q must be an IPv4 address, an IPv6 address, or an FQDN", fieldName, address)
 }
 
-// validateBatchSize validates the batch size for the following types:
-// - rollingUpdateBatchSize: Rolling update batch size
-// - scaleDownBatchSize: Scale down batch size
-func validateBatchSize(batchSize *intstr.IntOrString, rollingUpdateBatch bool, cluster *asdbv1.AerospikeCluster) error {
-	var fieldPath string
-
-	if batchSize == nil {
+// validateRevisionUpdateBatchSize checks the value of revisionUpdate.batchSize, single rack
+// included. Old pods leave through scaleDownRack, which quiesces the batch and waits for
+// migrations before deleting it, so the rack rules of rollingUpdateBatchSize do not apply.
+// validateRackRevisionChange checks the batch against the namespaces when a revision changes.
+func validateRevisionUpdateBatchSize(cluster *asdbv1.AerospikeCluster) error {
+	rackConfig := &cluster.Spec.RackConfig
+	if !rackConfig.HasRevisionUpdateBatchSize() {
 		return nil
 	}
 
-	if rollingUpdateBatch {
-		fieldPath = "spec.rackConfig.rollingUpdateBatchSize"
-	} else {
-		fieldPath = "spec.rackConfig.scaleDownBatchSize"
+	return validateIntOrStringField(rackConfig.RevisionUpdate.BatchSize, "spec.rackConfig.revisionUpdate.batchSize")
+}
+
+// validateBatchSize checks a batch-size field at fieldPath: rollingUpdateBatchSize
+// or scaleDownBatchSize. allowSC is false for settings that cannot be used with strong-consistency namespaces.
+func validateBatchSize(
+	batchSize *intstr.IntOrString, fieldPath string, allowSC bool, cluster *asdbv1.AerospikeCluster,
+) error {
+	if batchSize == nil {
+		return nil
 	}
 
 	if err := validateIntOrStringField(batchSize, fieldPath); err != nil {
@@ -2898,7 +2914,7 @@ func validateBatchSize(batchSize *intstr.IntOrString, rollingUpdateBatch bool, c
 			}
 
 			// If Strong Consistency is enabled, then scaleDownBatchSize can't be used
-			if !rollingUpdateBatch && nsConf.scEnabled {
+			if !allowSC && nsConf.scEnabled {
 				return fmt.Errorf(
 					"can not use %s when namespace `%s` is configured with Strong Consistency", fieldPath,
 					ns,

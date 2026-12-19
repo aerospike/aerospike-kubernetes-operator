@@ -102,14 +102,15 @@ func (r *SingleClusterReconciler) reconcileRacks(ctx context.Context) common.Rec
 	// rolling restarts or config updates execute on them.
 	var nonScaledDownRacks []rackWithSTS
 
+	// Finish every rack revision change before any other rack is touched.
+	if res = r.reconcileRevisionChanges(ctx, configuredRacks, revisionChangedRacks, ignorablePodNames); !res.IsSuccess {
+		return res
+	}
+
 	for idx := range configuredRacks {
 		state := &configuredRacks[idx]
 
-		if revisionChangedRackInfo, ok := revisionChangedRacks[state.Rack.ID]; ok {
-			if res = r.reconcileRevisionChangedRacks(ctx, revisionChangedRackInfo, ignorablePodNames); !res.IsSuccess {
-				return res
-			}
-
+		if _, ok := revisionChangedRacks[state.Rack.ID]; ok {
 			continue
 		}
 
@@ -232,8 +233,18 @@ func (r *SingleClusterReconciler) handleFailedPodsForAllRacks(
 			continue
 		}
 
+		// For a revision-changed rack, state.Size is the rack's final target, while this
+		// StatefulSet holds only part of the rack. Passing the target would let reconcileRack
+		// scale it straight there once the failed pod recovers, past the strategy's pod
+		// limits. Pin the size to the current replicas: only repair pods here, and leave
+		// sizing to nextRevisionScaleStep.
+		rackState := state
+		if _, ok := revisionChangedRacks[state.Rack.ID]; ok {
+			rackState = &RackState{Rack: state.Rack, Size: ptr.Deref(found.Spec.Replicas, 0)}
+		}
+
 		// Two-pass: reconcile then restart if not recovered.
-		if res := r.handleFailedPodsInRack(ctx, found, state, ignorablePodNames); !res.IsSuccess {
+		if res := r.handleFailedPodsInRack(ctx, found, rackState, ignorablePodNames); !res.IsSuccess {
 			return res
 		}
 	}
@@ -2371,157 +2382,6 @@ func chunkBy[T any](items []*T, chunkSize int) (chunks [][]*T) {
 	}
 
 	return append(chunks, items)
-}
-
-func (r *SingleClusterReconciler) reconcileRevisionChangedRacks(
-	ctx context.Context, revisionChangedRackInfo revisionChangedRack, ignorablePodNames sets.Set[string],
-) common.ReconcileResult {
-	oldRack := revisionChangedRackInfo.oldRack
-	newRack := revisionChangedRackInfo.newRack
-	targetSize := newRack.Size
-
-	r.Log.Info(
-		"Reconciling revision-changed rack", "rackID", newRack.Rack.ID,
-		"fromRevision", oldRack.Rack.Revision, "toRevision", newRack.Rack.Revision,
-		"targetSize", targetSize,
-	)
-
-	newSts, err := r.getSTS(ctx, newRack)
-	if err != nil {
-		if !k8serrors.IsNotFound(err) {
-			return common.ReconcileError(err)
-		}
-		// Create new STS
-		found, res := r.createEmptyRack(ctx, &RackState{Rack: newRack.Rack, Size: 0})
-		if !res.IsSuccess {
-			return res
-		}
-
-		newSts = found
-	}
-
-	// The rack reaches its target by alternating scale-up of the new revision StatefulSet with scale-down
-	// of the old one over many reconcile passes.
-	if err = r.setConditions(ctx, metav1.Condition{
-		Type:   string(asdbv1.AerospikeClusterConditionRackRevisionRollingOut),
-		Status: metav1.ConditionTrue,
-		Reason: asdbv1.AerospikeClusterReasonRackRevisionRollingOut,
-		Message: fmt.Sprintf(
-			"Migrating rack %d from revision %q to %q (%d/%d Pods on new revision)",
-			newRack.Rack.ID, oldRack.Rack.Revision, newRack.Rack.Revision,
-			*newSts.Spec.Replicas, targetSize,
-		),
-	}); err != nil {
-		return common.ReconcileError(err)
-	}
-
-	oldSts, err := r.getSTS(ctx, oldRack)
-	if err != nil {
-		if !k8serrors.IsNotFound(err) {
-			return common.ReconcileError(err)
-		}
-
-		// The old STS is not found. This could happen if it was manually deleted.
-		// Instead of assuming completion, we now ensure the new rack is scaled up correctly.
-		r.Log.Info(
-			"Old rack revision STS not found. Ensuring new rack revision STS is at the target size.",
-			"oldStsName", utils.GetNamespacedNameForSTSOrConfigMap(r.aeroCluster,
-				utils.GetRackIdentifier(oldRack.Rack.ID, oldRack.Rack.Revision),
-			),
-		)
-
-		// Use reconcileRack to bring the new rack to its desired state.
-		// This will handle the scale-up logic.
-		return r.reconcileRack(ctx, newSts, newRack, ignorablePodNames, nil)
-	}
-
-	oldReplicas := *oldSts.Spec.Replicas
-	newReplicas := *newSts.Spec.Replicas
-
-	// rack revision migration completed, delete old revision rack
-	if oldReplicas == 0 && newReplicas == targetSize {
-		r.Log.Info("Rack migration to new revision completed, deleting old revision",
-			"revision", newRack.Rack.Revision)
-
-		return r.deleteRacks(ctx, []asdbv1.Rack{*oldRack.Rack}, ignorablePodNames)
-	}
-
-	// Handle oversized new rack
-	if newReplicas > targetSize {
-		r.Log.Info(
-			"Migrating rack to new revisions: reconciling new revision STS to scale down",
-			"statefulSet", utils.GetNamespacedName(newSts),
-		)
-
-		tempState := &RackState{Rack: newRack.Rack, Size: targetSize}
-		_, res := r.scaleDownRack(ctx, newSts, tempState, ignorablePodNames, nil)
-
-		return res
-	}
-
-	if asdbv1.GetBool(r.aeroCluster.Spec.IgnoreSidecarFailure) {
-		if err := r.waitForAllAerospikeServersReady(ctx, ignorablePodNames); err != nil {
-			if errors.Is(err, common.ErrStatefulSetNotReady) {
-				r.Log.Error(err, "Timed out waiting for Aerospike server containers to be ready after rack migration, will requeue")
-				return common.ReconcileRequeueAfter(1)
-			}
-
-			return common.ReconcileError(err)
-		}
-	} else {
-		if err := r.waitForAllSTSToBeReady(ctx, ignorablePodNames); err != nil {
-			if errors.Is(err, common.ErrStatefulSetNotReady) {
-				r.Log.Error(err, "Timed out waiting for StatefulSet to be ready after rack migration, will requeue")
-				return common.ReconcileRequeueAfter(1)
-			}
-
-			return common.ReconcileError(err)
-		}
-	}
-
-	// Calculate batch size
-	batchSize, _ := intstr.GetScaledValueFromIntOrPercent(
-		r.aeroCluster.Spec.RackConfig.RollingUpdateBatchSize, int(targetSize), true,
-	)
-
-	if batchSize < 1 {
-		batchSize = 1
-	}
-
-	batchSizeInt32 := int32(batchSize)
-
-	totalCurrentPods := oldReplicas + newReplicas
-
-	if totalCurrentPods < targetSize && newReplicas < targetSize {
-		// Scale up new rack
-		podsToScaleUp := min(batchSizeInt32, targetSize-totalCurrentPods)
-		tempState := &RackState{Rack: newRack.Rack, Size: newReplicas + podsToScaleUp}
-
-		if res := r.reconcileRack(ctx, newSts, tempState, ignorablePodNames, nil); !res.IsSuccess {
-			return res
-		}
-
-		return common.ReconcileRequeueAfter(1)
-	}
-
-	if oldReplicas > 0 {
-		// Scale down old rack
-		podsToScaleDown := min(batchSizeInt32, oldReplicas)
-		r.Log.Info(
-			"Migrating rack: scaling down old revision STS by a batch", "statefulSet", utils.GetNamespacedName(oldSts),
-			"batchSize", podsToScaleDown,
-		)
-
-		tempState := &RackState{Rack: oldRack.Rack, Size: oldReplicas - podsToScaleDown}
-		_, res := r.scaleDownRack(
-			ctx, oldSts, tempState, ignorablePodNames,
-			r.aeroCluster.Spec.RackConfig.RollingUpdateBatchSize,
-		)
-
-		return res
-	}
-
-	return common.ReconcileSuccess()
 }
 
 // checkRackPodsHealthy fetches the pod list for rackID/rackRevision and
