@@ -671,14 +671,14 @@ func validateImageUpdate(oldSpec, newSpec *asdbv1.AerospikeClusterSpec) error {
 	// So going back to federal works both during that upgrade and after it completes.
 	// A cluster created as UBI with enforce-fips true can also move to federal.
 	// validateEnforceFIPS allows enforce-fips true only on a UBI image, so checking enforce-fips is enough.
-	if isEnterprise(oldImage) && asdbv1.IsFederal(newImage) && !asdbv1.IsFIPSEnforced(oldSpec) {
+	if asdbv1.IsEnterprise(oldImage) && asdbv1.IsFederal(newImage) && !asdbv1.IsFIPSEnforced(oldSpec) {
 		return fmt.Errorf(
 			"enterprise to federal edition upgrade is allowed only from a UBI image with service.%s set to true",
 			asdbv1.ConfKeyEnforceFIPS,
 		)
 	}
 
-	if asdbv1.IsFederal(oldImage) && isEnterprise(newImage) {
+	if asdbv1.IsFederal(oldImage) && asdbv1.IsEnterprise(newImage) {
 		return validateFederalToEnterpriseUpdate(newSpec)
 	}
 
@@ -2715,18 +2715,13 @@ func validateRequiredFileStorageForAerospikeConfig(
 	return nil
 }
 
-// isEnterprise indicates if aerospike image is enterprise
-func isEnterprise(image string) bool {
-	return strings.Contains(asdbv1.GetImageRepoName(image), "enterprise")
-}
-
 func validateImage(spec *asdbv1.AerospikeClusterSpec) error {
 	if spec.Image == "" {
 		return fmt.Errorf("spec.image cannot be empty")
 	}
 
 	// Validate image type. Only enterprise and federal image allowed for now.
-	if !isEnterprise(spec.Image) && !asdbv1.IsFederal(spec.Image) {
+	if !asdbv1.IsEnterprise(spec.Image) && !asdbv1.IsFederal(spec.Image) {
 		return fmt.Errorf("image %q is not supported: only Enterprise and Federal editions are allowed", spec.Image)
 	}
 
@@ -3441,7 +3436,7 @@ func validateUsersAuthModeUpdate(oldUsers, newUsers []asdbv1.AerospikeUserSpec) 
 }
 
 func validatePKIAuthSupportForEE(spec *asdbv1.AerospikeClusterSpec) error {
-	if !isEnterprise(spec.Image) {
+	if !asdbv1.IsEnterprise(spec.Image) {
 		return nil
 	}
 

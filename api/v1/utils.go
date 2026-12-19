@@ -913,6 +913,11 @@ func IsFederal(image string) bool {
 	return strings.Contains(GetImageRepoName(image), "federal")
 }
 
+// IsEnterprise indicates if the image is an enterprise image, including UBI.
+func IsEnterprise(image string) bool {
+	return strings.Contains(GetImageRepoName(image), "enterprise")
+}
+
 // IsUBIImage indicates if the image is a UBI enterprise image, e.g. aerospike/aerospike-server-enterprise-ubi:8.2.1.0.
 func IsUBIImage(image string) bool {
 	return strings.HasSuffix(GetImageRepoName(image), UBIRepoSuffix)
