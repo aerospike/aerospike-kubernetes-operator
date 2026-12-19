@@ -180,14 +180,14 @@ func TestIncDynamicConfigUpdateMetric(t *testing.T) {
 	}
 }
 
-func TestAddClusterMetricsInitializesCounters(t *testing.T) {
+func TestInitClusterCounterMetrics(t *testing.T) {
 	t.Parallel()
 
 	const cluster = "counters-initialized"
 
 	r := newMetricsTestReconciler(cluster)
 
-	r.addClusterMetrics()
+	r.initClusterCounterMetrics()
 
 	if got := clusterMetricSeries(t, podRestartsTotal, cluster); got != len(podRestartLabelValues) {
 		t.Fatalf("want %d pod restart series, got %d", len(podRestartLabelValues), got)
@@ -203,15 +203,15 @@ func TestAddClusterMetricsInitializesCounters(t *testing.T) {
 		t.Fatalf("want %d dynamic config update series, got %d", len(dynamicConfigResults), got)
 	}
 
-	// A later status write must not reset a counted restart.
+	// A later pass must not reset a counted restart.
 	r.incPodRestartMetric(podRestart, triggerFailureRecovery)
-	r.addClusterMetrics()
+	r.initClusterCounterMetrics()
 
 	got := clusterMetricValue(t, podRestartsTotal, cluster, map[string]string{
 		restartTypeLabelKey: restartTypeCold,
 		triggerLabelKey:     triggerFailureRecovery,
 	})
 	if got != 1 {
-		t.Errorf("want count 1 after a second addClusterMetrics, got %v", got)
+		t.Errorf("want count 1 after a second initClusterCounterMetrics, got %v", got)
 	}
 }

@@ -316,7 +316,8 @@ func TestFinishReconcile_DeletedClusterLeavesNoMetrics(t *testing.T) {
 	r := newTestReconciler(t, ac, &interceptor.Funcs{})
 
 	// An ordinary pass registers one series per phase and every counter series at 0.
-	r.addClusterMetrics()
+	r.addClusterPhaseMetric()
+	r.initClusterCounterMetrics()
 	r.incPodRestartMetric(quickRestart, triggerPlanned)
 	r.incPodRestartMetric(podRestart, triggerFailureRecovery)
 	r.incDynamicConfigUpdateMetric(dynamicConfigResultSuccess)
@@ -370,6 +371,58 @@ func TestFinishReconcile_DeletedClusterLeavesNoMetrics(t *testing.T) {
 	if got := clusterMetricSeries(t, dynamicConfigUpdatesTotal, deletedCluster); got != 0 {
 		t.Errorf("%d dynamic config update series recreated for a deleted cluster", got)
 	}
+}
+
+// TestReconcile_InitializesCountersWithoutPhaseChange covers a pass whose status writes change
+// only conditions, such as unpausing a cluster in Error phase. The counter series must still exist
+// before anything in the pass can increment them.
+func TestReconcile_InitializesCountersWithoutPhaseChange(t *testing.T) {
+	// Not parallel: this asserts on the package-global metric vecs.
+	const cluster = "unpaused-error-cluster"
+
+	ac := getMinimalCluster()
+	ac.Name = cluster
+	ac.Status.Phase = asdbv1.AerospikeClusterError
+	ac.Status.Conditions = []metav1.Condition{
+		{
+			Type:   string(asdbv1.AerospikeClusterConditionPaused),
+			Status: metav1.ConditionTrue,
+			Reason: asdbv1.AerospikeClusterReasonPausedByUser,
+		},
+		{
+			Type:    string(asdbv1.AerospikeClusterConditionReady),
+			Status:  metav1.ConditionFalse,
+			Reason:  asdbv1.AerospikeClusterReasonReconcileFailed,
+			Message: "previous failure",
+		},
+	}
+
+	// Stop the pass at addFinalizer, right after the condition-only Paused reset.
+	r := newTestReconciler(t, ac, &interceptor.Funcs{
+		Patch: func(
+			context.Context, client.WithWatch, client.Object, client.Patch, ...client.PatchOption,
+		) error {
+			return errors.New("simulated finalizer patch failure")
+		},
+	})
+
+	if _, err := r.Reconcile(context.TODO()); err == nil {
+		t.Fatal("want the finalizer patch error, got nil")
+	}
+
+	if got := getCluster(t, r.Client, ac).Status.Phase; got != asdbv1.AerospikeClusterError {
+		t.Fatalf("precondition: want phase to stay Error, got %s", got)
+	}
+
+	if got := clusterMetricSeries(t, podRestartsTotal, cluster); got != len(podRestartLabelValues) {
+		t.Errorf("want %d pod restart series, got %d", len(podRestartLabelValues), got)
+	}
+
+	if got := clusterMetricSeries(t, dynamicConfigUpdatesTotal, cluster); got != len(dynamicConfigResults) {
+		t.Errorf("want %d dynamic config update series, got %d", len(dynamicConfigResults), got)
+	}
+
+	r.removeClusterMetrics()
 }
 
 // TestFinishReconcile_FailedDeletionStillReportsError is the counterpart to the test above. The

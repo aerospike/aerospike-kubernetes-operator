@@ -85,12 +85,6 @@ var dynamicConfigResults = []string{
 	dynamicConfigResultPartiallyFailed,
 }
 
-// addClusterMetrics publishes all custom metric series of the AerospikeCluster CR.
-func (r *SingleClusterReconciler) addClusterMetrics() {
-	r.addClusterPhaseMetric()
-	r.initClusterCounterMetrics()
-}
-
 // It sets the metric value to 1.0 for the current phase of the AerospikeCluster
 // and 0.0 for all other phases.
 func (r *SingleClusterReconciler) addClusterPhaseMetric() {

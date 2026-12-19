@@ -93,6 +93,9 @@ func (r *SingleClusterReconciler) Reconcile(ctx context.Context) (result ctrl.Re
 		return reconcile.Result{}, r.handleTerminatingCluster(ctx)
 	}
 
+	// Create the counter series before this pass can increment them.
+	r.initClusterCounterMetrics()
+
 	// Pre-seed conditions on first reconcile so kubectl wait doesn't hang.
 	if err := r.initializeConditionsIfNeeded(ctx); err != nil {
 		return reconcile.Result{}, fmt.Errorf("initialize conditions: %w", err)
@@ -764,8 +767,8 @@ func (r *SingleClusterReconciler) updateStatus(ctx context.Context) error {
 
 	r.aeroCluster = newAeroCluster
 
-	// Add the cluster metrics
-	r.addClusterMetrics()
+	// Add the cluster phase metric
+	r.addClusterPhaseMetric()
 
 	r.Log.V(1).Info("Updated status", "status", newAeroCluster.Status)
 
