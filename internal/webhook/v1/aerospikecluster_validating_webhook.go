@@ -561,6 +561,16 @@ func validate(aslog logr.Logger, cluster *asdbv1.AerospikeCluster) (admission.Wa
 		return warnings, err
 	}
 
+	// Racks can't override network, so the cluster config is enough.
+	warns, err = validation.ValidateTLSProtocolsMode(
+		asdbv1.IsFIPSEnforced(&cluster.Spec), cluster.Spec.AerospikeConfig.Value,
+	)
+	warnings = append(warnings, warns...)
+
+	if err != nil {
+		return warnings, err
+	}
+
 	// Validate MaxUnavailable for PodDisruptionBudget.
 	// Must run after validateAerospikeConfig so that replication-factor values have
 	// already been schema-validated (e.g. zero or negative RF is caught first).
