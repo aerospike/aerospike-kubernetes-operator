@@ -766,6 +766,11 @@ func getPasswordFromSecret(k8sClient client.Client,
 	return string(passBytes), nil
 }
 
+// GetAerospikeClient is the exported variant of getAerospikeClient for other test packages.
+func GetAerospikeClient(aeroCluster *asdbv1.AerospikeCluster, k8sClient client.Client) (*as.Client, error) {
+	return getAerospikeClient(aeroCluster, k8sClient)
+}
+
 func getAerospikeClient(aeroCluster *asdbv1.AerospikeCluster, k8sClient client.Client) (*as.Client, error) {
 	policy := getClientPolicy(aeroCluster, k8sClient)
 	policy.FailIfNotConnected = false

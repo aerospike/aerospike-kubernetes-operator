@@ -1,0 +1,34 @@
+# Backup on a backup service in server mode, see aerospikebackupservice_server_mode.yaml.
+#
+# ABS skips a backup only while the same routine still has one running; the skipped backup is not queued and
+# runs at its next scheduled time. Routines on the same cluster do not block each other.
+apiVersion: asdb.aerospike.com/v1beta1
+kind: AerospikeBackup
+metadata:
+  name: aerospikebackup-server-mode
+  namespace: aerospike
+spec:
+  backupService:
+    name: aerospikebackupservice-server-mode
+    namespace: aerospike
+  config:
+    aerospike-cluster:
+      # Name format: The name must begin with the prefix <backup-namespace>-<backup-name>
+      aerospike-aerospikebackup-server-mode-test-cluster:
+        credentials:
+          password: admin123
+          user: admin
+        seed-nodes:
+          - host-name: aerocluster.aerospike.svc.cluster.local
+            port: 3000
+    backup-routines:
+      # Name format: The name must begin with the prefix <backup-namespace>-<backup-name>
+      aerospike-aerospikebackup-server-mode-test-routine:
+        backup-policy: test-policy
+        interval-cron: "@daily"
+        incr-interval-cron: "@hourly"
+        # One server job runs per namespace, all at once.
+        namespaces: ["test"]
+        source-cluster: aerospike-aerospikebackup-server-mode-test-cluster
+        # Only S3 storage. node-list, rack-list and partition-list are rejected in server mode.
+        storage: s3Storage

@@ -749,6 +749,8 @@ type Rack struct { //nolint:govet // for readability
 type ValidationPolicySpec struct {
 	// skipWorkDirValidate validates that Aerospike work directory is mounted on a persistent file storage.
 	// Defaults to false.
+	// With the backup-restore preview feature, a non-persistent work directory loses the restore progress file
+	// when a pod is recreated, and that node restarts its share of a strict restore from the beginning.
 	// +optional
 	SkipWorkDirValidate bool `json:"skipWorkDirValidate,omitempty"`
 

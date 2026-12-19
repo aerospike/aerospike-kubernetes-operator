@@ -1786,8 +1786,6 @@ func validatePreviewFeatures(
 ) (admission.Warnings, error) {
 	var warnings admission.Warnings
 
-	enabledSet := sets.New[string](cluster.Spec.PreviewFeatures...)
-
 	for _, name := range cluster.Spec.PreviewFeatures {
 		info, known := asdbv1.PreviewFeatureVersions[name]
 		if !known {
@@ -1837,7 +1835,11 @@ func validatePreviewFeatures(
 		return warnings, err
 	}
 
-	if !checkpointGA && !enabledSet.Has(asdbv1.PreviewFeatureIndexCheckpoint) {
+	checkpointEnabled := asdbv1.IsPreviewFeatureEnabled(
+		cluster.Spec.PreviewFeatures, asdbv1.PreviewFeatureIndexCheckpoint,
+	)
+
+	if !checkpointGA && !checkpointEnabled {
 		for idx := range cluster.Spec.RackConfig.Racks {
 			rack := &cluster.Spec.RackConfig.Racks[idx]
 
@@ -1847,7 +1849,44 @@ func validatePreviewFeatures(
 		}
 	}
 
+	// backup-restore has no GA version yet, so its keys always need the opt-in.
+	if !asdbv1.IsPreviewFeatureEnabled(cluster.Spec.PreviewFeatures, asdbv1.PreviewFeatureBackupRestore) {
+		for idx := range cluster.Spec.RackConfig.Racks {
+			rack := &cluster.Spec.RackConfig.Racks[idx]
+
+			if err := validateNoBackupRestoreKeys(rack.AerospikeConfig.Value); err != nil {
+				return warnings, err
+			}
+		}
+	}
+
 	return warnings, nil
+}
+
+// backupRestoreServiceKeys are the service-context keys the server accepts only with --preview backup-restore.
+var backupRestoreServiceKeys = []string{
+	asdbv1.ConfKeyServiceMaxBackupThreads,
+	asdbv1.ConfKeyServiceMaxRestoreThreads,
+}
+
+// validateNoBackupRestoreKeys rejects any backup-restore config key when "backup-restore" is absent
+// from spec.previewFeatures: the server refuses to start with them.
+func validateNoBackupRestoreKeys(config map[string]interface{}) error {
+	serviceConf, ok := config[asdbv1.ConfKeyService].(map[string]interface{})
+	if !ok {
+		return nil
+	}
+
+	for _, key := range backupRestoreServiceKeys {
+		if _, has := serviceConf[key]; has {
+			return fmt.Errorf(
+				"aerospikeConfig.service has %s configured but %q is not listed in spec.previewFeatures",
+				key, asdbv1.PreviewFeatureBackupRestore,
+			)
+		}
+	}
+
+	return nil
 }
 
 // indexCheckpointNamespaceKeys are the namespace-context keys the server gates behind
