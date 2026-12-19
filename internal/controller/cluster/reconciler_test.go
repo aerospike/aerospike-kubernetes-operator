@@ -316,7 +316,7 @@ func TestFinishReconcile_DeletedClusterLeavesNoMetrics(t *testing.T) {
 	r := newTestReconciler(t, ac, &interceptor.Funcs{})
 
 	// An ordinary pass registers one series per phase and every counter series at 0.
-	r.addClusterPhaseMetric()
+	r.addClusterMetrics()
 	r.incPodRestartMetric(quickRestart, triggerPlanned)
 	r.incPodRestartMetric(podRestart, triggerFailureRecovery)
 	r.incDynamicConfigUpdateMetric(dynamicConfigResultSuccess)
@@ -361,6 +361,14 @@ func TestFinishReconcile_DeletedClusterLeavesNoMetrics(t *testing.T) {
 
 	if got := clusterPhaseSeries(t, deletedCluster); got != 0 {
 		t.Errorf("%d phase series left behind for a deleted cluster", got)
+	}
+
+	if got := clusterMetricSeries(t, podRestartsTotal, deletedCluster); got != 0 {
+		t.Errorf("%d pod restart series recreated for a deleted cluster", got)
+	}
+
+	if got := clusterMetricSeries(t, dynamicConfigUpdatesTotal, deletedCluster); got != 0 {
+		t.Errorf("%d dynamic config update series recreated for a deleted cluster", got)
 	}
 }
 

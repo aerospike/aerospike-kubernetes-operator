@@ -172,7 +172,7 @@ func (r *SingleClusterReconciler) mergePatchStatus(
 	if !condChanged && !phaseChanged {
 		// This emits metics for scenarios when the CR is in Error phase and the AKO pods are restarted.
 		// Without this restarted pod doesn't emit metrics unless the Error phase is recovered.
-		r.addClusterPhaseMetric()
+		r.addClusterMetrics()
 		return nil
 	}
 
@@ -195,7 +195,7 @@ func (r *SingleClusterReconciler) mergePatchStatus(
 	r.aeroCluster.ResourceVersion = patchTarget.ResourceVersion
 
 	if phaseChanged {
-		r.addClusterPhaseMetric()
+		r.addClusterMetrics()
 	}
 
 	return nil

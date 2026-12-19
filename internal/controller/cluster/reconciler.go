@@ -764,8 +764,8 @@ func (r *SingleClusterReconciler) updateStatus(ctx context.Context) error {
 
 	r.aeroCluster = newAeroCluster
 
-	// Add the cluster phase metric
-	r.addClusterPhaseMetric()
+	// Add the cluster metrics
+	r.addClusterMetrics()
 
 	r.Log.V(1).Info("Updated status", "status", newAeroCluster.Status)
 
