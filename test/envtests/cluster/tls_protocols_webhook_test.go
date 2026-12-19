@@ -77,15 +77,17 @@ var _ = Describe("TLS protocols webhook validation", func() {
 		},
 		Entry("rejects an entry without a + or - prefix once the list is set", "TLSv1.2,TLSv1.3",
 			"needs a + or - prefix"),
-		Entry("rejects an unknown protocol", "TLSv1.2,+TLSv13", `unknown protocol "TLSv13"`),
-		Entry("rejects SSLv2, which the server refuses", "SSLv2", `unknown protocol "SSLv2"`),
+		Entry("rejects an unknown protocol without a prefix once the list is set", "TLSv1.2,TLSv13",
+			`entry "TLSv13" needs a + or - prefix`),
+		Entry("accepts an unknown protocol, which is left to the server", "TLSv1.2,+TLSv1.4", ""),
 		Entry("accepts an empty entry, which the server skips", "TLSv1.2,,+TLSv1.3", ""),
 		Entry("accepts SSLv3, which the server ignores", "TLSv1.2,+SSLv3", ""),
 		Entry("accepts an entry without a prefix while the list is empty", "-TLSv1.2,TLSv1.3", ""),
 		// The server's config file parser keeps a value up to the first whitespace.
 		Entry("accepts text after a space, which the server drops", "TLSv1.2 TLSv1.3", ""),
 		Entry("accepts an entry after a space, which the server drops", "TLSv1.2, +TLSv1.1", ""),
-		Entry("rejects an unknown protocol before a space", "TLSv1.2,TLS1.1 ,TLSv13", `unknown protocol "TLS1.1"`),
+		Entry("rejects an entry without a prefix before a space", "TLSv1.2,TLSv1.1 ,TLSv13",
+			`entry "TLSv1.1" needs a + or - prefix`),
 	)
 
 	// The cluster is created with oldSpec, status is set to applied (the value nodes last ran), and the spec
@@ -132,6 +134,8 @@ var _ = Describe("TLS protocols webhook validation", func() {
 		Entry("allows C to B", tlsProtocolsC, tlsProtocolsC, tlsProtocolsB, false),
 		Entry("allows B to A", tlsProtocolsB, tlsProtocolsB, tlsProtocolsA, false),
 		Entry("allows all to A", "all", "all", tlsProtocolsA, false),
+		Entry("allows a change to an unknown protocol, which isn't checked", tlsProtocolsA, tlsProtocolsA,
+			"TLSv1.4", false),
 		Entry("allows going back to the applied value", tlsProtocolsA, tlsProtocolsC, tlsProtocolsA, false),
 		Entry("allows any change before the first reconcile", tlsNotReconciled, tlsProtocolsA, tlsProtocolsC, false),
 		Entry("rejects A to C", tlsProtocolsA, tlsProtocolsA, tlsProtocolsC, true),

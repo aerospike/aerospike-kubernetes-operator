@@ -1911,6 +1911,23 @@ var allowUnsafeLuaMinByBaseVersion = map[string]string{
 	"8.1.2": "8.1.2.2",
 }
 
+// validateTLS13Version rejects TLSv1.3 in protocols on a server older than minVersionForTLS13, which refuses
+// to start with it.
+func validateTLS13Version(version string, config map[string]interface{}) error {
+	if cmp, err := lib.CompareVersions(version, minVersionForTLS13); err != nil || cmp >= 0 {
+		return nil
+	}
+
+	for name, protocols := range validation.GetTLSProtocols(config) {
+		if strings.Contains(strings.ToLower(protocols), "tlsv1.3") {
+			return fmt.Errorf("tls %q: protocols %q: TLSv1.3 requires Aerospike Server >= %s, and image "+
+				"version %s refuses to start with it", name, protocols, minVersionForTLS13, version)
+		}
+	}
+
+	return nil
+}
+
 // validateAllowUnsafeLua rejects mod-lua.allow-unsafe-lua on server builds that do not
 // recognize the config. The key is rejected whenever it is set, including an explicit
 // false, because an older server fails at startup on an unknown config name.
@@ -1966,7 +1983,7 @@ func validateAerospikeConfig(
 		return nil, err
 	}
 
-	if err := validation.ValidateTLSProtocols(version, configSpec.Value); err != nil {
+	if err := validateTLS13Version(version, configSpec.Value); err != nil {
 		return nil, err
 	}
 
