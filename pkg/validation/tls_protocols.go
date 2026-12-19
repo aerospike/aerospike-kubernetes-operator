@@ -85,7 +85,8 @@ func getTLSVersionsFromProtocols(value string) (uint8, error) {
 	return versions, nil
 }
 
-// GetTLSProtocols returns the protocols value of each network.tls block of an Aerospike config, by block name.
+// GetTLSProtocols returns the protocols value of each network.tls block of an Aerospike config, by block name,
+// as the server reads it: its config file parser keeps a value up to the first whitespace.
 func GetTLSProtocols(conf map[string]interface{}) map[string]string {
 	network, _ := conf[asdbv1.ConfKeyNetwork].(map[string]interface{})
 	blocks, _ := network[asdbv1.ConfKeyNetworkTLS].([]interface{})
@@ -100,6 +101,10 @@ func GetTLSProtocols(conf map[string]interface{}) map[string]string {
 
 		name, _ := blockMap["name"].(string)
 		protocols, _ := blockMap["protocols"].(string)
+
+		if fields := strings.Fields(protocols); len(fields) > 0 {
+			protocols = fields[0]
+		}
 
 		result[name] = protocols
 	}

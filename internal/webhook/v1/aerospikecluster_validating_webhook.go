@@ -1966,6 +1966,10 @@ func validateAerospikeConfig(
 		return nil, err
 	}
 
+	if err := validation.ValidateTLSProtocols(version, configSpec.Value); err != nil {
+		return nil, err
+	}
+
 	// It validates the aerospikeConfig schema, unless the version runs without one, and
 	// generic aerospikeConfig fields
 	if schema.Skip {
@@ -1978,7 +1982,7 @@ func validateAerospikeConfig(
 		return nil, err
 	}
 
-	if err := validateNetworkConfig(version, configSpec.Value, clientCert); err != nil {
+	if err := validateNetworkConfig(configSpec.Value, clientCert); err != nil {
 		return nil, err
 	}
 
@@ -1993,16 +1997,12 @@ func validateAerospikeConfig(
 	return cgroupMemTrackingWarning(version, configSpec.Value), nil
 }
 
-func validateNetworkConfig(version string, config map[string]interface{},
+func validateNetworkConfig(config map[string]interface{},
 	operatorClientCert *asdbv1.AerospikeOperatorClientCertSpec,
 ) error {
 	// network conf
 	networkConf := config["network"].(map[string]interface{})
 	serviceConf := networkConf[asdbv1.ConfKeyNetworkService]
-
-	if err := validation.ValidateTLSProtocols(version, config); err != nil {
-		return err
-	}
 
 	return validateTLSClientNames(
 		serviceConf.(map[string]interface{}), operatorClientCert,

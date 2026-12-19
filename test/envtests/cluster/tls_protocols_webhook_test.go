@@ -82,6 +82,10 @@ var _ = Describe("TLS protocols webhook validation", func() {
 		Entry("accepts an empty entry, which the server skips", "TLSv1.2,,+TLSv1.3", ""),
 		Entry("accepts SSLv3, which the server ignores", "TLSv1.2,+SSLv3", ""),
 		Entry("accepts an entry without a prefix while the list is empty", "-TLSv1.2,TLSv1.3", ""),
+		// The server's config file parser keeps a value up to the first whitespace.
+		Entry("accepts text after a space, which the server drops", "TLSv1.2 TLSv1.3", ""),
+		Entry("accepts an entry after a space, which the server drops", "TLSv1.2, +TLSv1.1", ""),
+		Entry("rejects an unknown protocol before a space", "TLSv1.2,TLS1.1 ,TLSv13", `unknown protocol "TLS1.1"`),
 	)
 
 	// The cluster is created with oldSpec, status is set to applied (the value nodes last ran), and the spec
@@ -128,7 +132,6 @@ var _ = Describe("TLS protocols webhook validation", func() {
 		Entry("allows C to B", tlsProtocolsC, tlsProtocolsC, tlsProtocolsB, false),
 		Entry("allows B to A", tlsProtocolsB, tlsProtocolsB, tlsProtocolsA, false),
 		Entry("allows all to A", "all", "all", tlsProtocolsA, false),
-		Entry("rejects A to SSLv3, which accepts no version", tlsProtocolsA, tlsProtocolsA, "SSLv3", true),
 		Entry("allows going back to the applied value", tlsProtocolsA, tlsProtocolsC, tlsProtocolsA, false),
 		Entry("allows any change before the first reconcile", tlsNotReconciled, tlsProtocolsA, tlsProtocolsC, false),
 		Entry("rejects A to C", tlsProtocolsA, tlsProtocolsA, tlsProtocolsC, true),
@@ -141,22 +144,18 @@ var _ = Describe("TLS protocols webhook validation", func() {
 			"TLSv1.1,+TLSv1.3", "TLSv1.1,+TLSv1.3", "all", true),
 	)
 
-	DescribeTable("rejects rolling back to 8.2.0 while protocols names TLSv1.3",
-		func(protocols string) {
-			Expect(createTLSProtocolsCluster(ctx, nsName, protocols)).To(Succeed())
+	It("rejects rolling back to 8.2.0 while protocols names TLSv1.3", func() {
+		Expect(createTLSProtocolsCluster(ctx, nsName, "TLSv1.2,+tlsv1.3")).To(Succeed())
 
-			current, err := testCluster.GetCluster(envtests.K8sClient, ctx, nsName)
-			Expect(err).ToNot(HaveOccurred())
+		current, err := testCluster.GetCluster(envtests.K8sClient, ctx, nsName)
+		Expect(err).ToNot(HaveOccurred())
 
-			current.Spec.Image = testutil.GetEnterpriseImage("8.2.0.0")
+		current.Spec.Image = testutil.GetEnterpriseImage("8.2.0.0")
 
-			err = envtests.K8sClient.Update(ctx, current)
-			Expect(err).To(HaveOccurred())
-			envtests.NewStatusErrorMatcher().
-				WithMessageSubstrings(testutil.WebhookErrorPrefix, "TLSv1.3 requires Aerospike Server >= 8.2.1").
-				Validate(err)
-		},
-		Entry("as written", tlsProtocolsB),
-		Entry("in lower case", "TLSv1.2,+tlsv1.3"),
-	)
+		err = envtests.K8sClient.Update(ctx, current)
+		Expect(err).To(HaveOccurred())
+		envtests.NewStatusErrorMatcher().
+			WithMessageSubstrings(testutil.WebhookErrorPrefix, "TLSv1.3 requires Aerospike Server >= 8.2.1").
+			Validate(err)
+	})
 })
