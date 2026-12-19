@@ -61,16 +61,27 @@ var _ = Describe("TLS protocols webhook validation", func() {
 		deleteCluster(ctx, nsName)
 	})
 
-	DescribeTable("protocols the server would misread",
+	// wantMsg is empty for a value the server starts with.
+	DescribeTable("protocols on create",
 		func(protocols, wantMsg string) {
 			err := createTLSProtocolsCluster(ctx, nsName, protocols)
+			if wantMsg == "" {
+				Expect(err).ToNot(HaveOccurred())
+				return
+			}
+
 			Expect(err).To(HaveOccurred())
 			envtests.NewStatusErrorMatcher().
 				WithMessageSubstrings(testutil.WebhookErrorPrefix, wantMsg).
 				Validate(err)
 		},
-		Entry("rejects a space", "TLSv1.2 +TLSv1.3", "contains a space"),
-		Entry("rejects a later entry without a + or - prefix", "TLSv1.2,TLSv1.3", "needs a + or - prefix"),
+		Entry("rejects an entry without a + or - prefix once the list is set", "TLSv1.2,TLSv1.3",
+			"needs a + or - prefix"),
+		Entry("rejects an unknown protocol", "TLSv1.2,+TLSv13", `unknown protocol "TLSv13"`),
+		Entry("rejects SSLv2, which the server refuses", "SSLv2", `unknown protocol "SSLv2"`),
+		Entry("accepts an empty entry, which the server skips", "TLSv1.2,,+TLSv1.3", ""),
+		Entry("accepts SSLv3, which the server ignores", "TLSv1.2,+SSLv3", ""),
+		Entry("accepts an entry without a prefix while the list is empty", "-TLSv1.2,TLSv1.3", ""),
 	)
 
 	// The cluster is created with oldSpec, status is set to applied (the value nodes last ran), and the spec
@@ -117,7 +128,7 @@ var _ = Describe("TLS protocols webhook validation", func() {
 		Entry("allows C to B", tlsProtocolsC, tlsProtocolsC, tlsProtocolsB, false),
 		Entry("allows B to A", tlsProtocolsB, tlsProtocolsB, tlsProtocolsA, false),
 		Entry("allows all to A", "all", "all", tlsProtocolsA, false),
-		Entry("allows an unknown value", tlsProtocolsA, tlsProtocolsA, "SSLv3", false),
+		Entry("rejects A to SSLv3, which accepts no version", tlsProtocolsA, tlsProtocolsA, "SSLv3", true),
 		Entry("allows going back to the applied value", tlsProtocolsA, tlsProtocolsC, tlsProtocolsA, false),
 		Entry("allows any change before the first reconcile", tlsNotReconciled, tlsProtocolsA, tlsProtocolsC, false),
 		Entry("rejects A to C", tlsProtocolsA, tlsProtocolsA, tlsProtocolsC, true),

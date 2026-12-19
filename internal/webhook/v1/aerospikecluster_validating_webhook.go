@@ -2000,7 +2000,7 @@ func validateNetworkConfig(version string, config map[string]interface{},
 	networkConf := config["network"].(map[string]interface{})
 	serviceConf := networkConf[asdbv1.ConfKeyNetworkService]
 
-	if err := validateTLSProtocols(version, config); err != nil {
+	if err := validation.ValidateTLSProtocols(version, config); err != nil {
 		return err
 	}
 
@@ -2290,6 +2290,47 @@ func validateAerospikeConfigUpdate(
 	}
 
 	return validateNsConfUpdateFromStatus(incomingSpec, currentStatus)
+}
+
+// validateTLSProtocolsUpdate rejects a protocols change that shares no TLS version with a value nodes may still
+// run: the old spec value, or the last applied one while a rolling restart is in progress. Nodes on the two
+// values couldn't connect. Going back to the last applied value is allowed, so a split cluster can be
+// recovered, and a cluster that never completed a reconcile isn't checked.
+func validateTLSProtocolsUpdate(incomingSpec, outgoingSpec, currentStatus *asdbv1.AerospikeConfigSpec) error {
+	if currentStatus == nil {
+		return nil
+	}
+
+	appliedValues := validation.GetTLSProtocols(currentStatus.Value)
+	oldValues := validation.GetTLSProtocols(outgoingSpec.Value)
+
+	for name, newValue := range validation.GetTLSProtocols(incomingSpec.Value) {
+		oldValue, exists := oldValues[name]
+		if !exists || newValue == oldValue {
+			continue
+		}
+
+		running := []string{oldValue}
+
+		if appliedValue, applied := appliedValues[name]; applied {
+			if newValue == appliedValue {
+				continue
+			}
+
+			running = append(running, appliedValue)
+		}
+
+		for _, value := range running {
+			if !validation.ShareTLSVersion(value, newValue) {
+				return fmt.Errorf("tls %q: protocols %q and %q share no TLS version, so nodes on %q couldn't "+
+					"connect to restarted nodes during the rolling restart. Change it in two steps, through a "+
+					"value that accepts both, e.g. %q, and let each rolling restart finish", name, value, newValue,
+					value, validation.TLSProtocolsTwoStepExample)
+			}
+		}
+	}
+
+	return nil
 }
 
 func validateNetworkPolicyUpdate(oldPolicy, newPolicy *asdbv1.AerospikeNetworkPolicy) error {
