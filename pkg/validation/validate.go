@@ -64,6 +64,10 @@ func ValidateAerospikeConfigWithoutSchema(config map[string]interface{}, clSize 
 		return err
 	}
 
+	if err := validateTLSProtocols(config); err != nil {
+		return err
+	}
+
 	if err := validateXDRConfig(config); err != nil {
 		return err
 	}

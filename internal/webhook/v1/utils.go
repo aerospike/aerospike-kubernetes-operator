@@ -10,6 +10,8 @@ const (
 	minInitVersionForNLB                   = "2.6.0"
 	minVersionForEnterprisePKIOnlyAuthMode = "8.1.0.0"
 	minVersionForCgroupMemTracking         = "8.1.2.0"
+	// minVersionForTLS13 is the first server version that accepts TLSv1.3 in protocols.
+	minVersionForTLS13 = "8.2.1.0"
 )
 
 func getContainerNames(containers []v1.Container) []string {
