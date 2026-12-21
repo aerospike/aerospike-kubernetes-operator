@@ -165,7 +165,7 @@ func ValidateTLSProtocolsMode(fips bool, conf map[string]interface{}) (warnings 
 		// Not 0 means at least one is set, and FIPS will ignore it.
 		if versions&legacyTLSVersions != 0 {
 			warnings = append(warnings, fmt.Sprintf("tls %q: TLSv1 and TLSv1.1 are ignored in FIPS mode, "+
-				"so protocols %q runs on TLSv1.2 and TLSv1.3 only", name, protocols))
+				"so protocols %q runs without them", name, protocols))
 		}
 	}
 
