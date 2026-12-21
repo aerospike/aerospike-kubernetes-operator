@@ -2855,12 +2855,6 @@ func validateNLBNetworkPolicy(cluster *asdbv1.AerospikeCluster) error {
 	networkPolicy := &cluster.Spec.AerospikeNetworkPolicy
 	advertiseIPv6 := asdbv1.IsAdvertiseIPv6Enabled(cluster)
 
-	// networkLoadBalancer distinguishes pods by their per-pod NodePort. With host networking the
-	// server also listens directly on the node's service port, so reject the combination.
-	if networkPolicy.UsesNetworkLoadBalancer() && cluster.Spec.PodSpec.HostNetwork {
-		return fmt.Errorf("host networking cannot be enabled with 'networkLoadBalancer' network type")
-	}
-
 	if networkPolicy.AlternateAccessType == asdbv1.AerospikeNetworkTypeNetworkLoadBalancer {
 		if networkPolicy.LoadBalancerAlternateAccessAddress == "" {
 			return fmt.Errorf("loadBalancerAlternateAccessAddress is required when alternateAccess is 'networkLoadBalancer'")
