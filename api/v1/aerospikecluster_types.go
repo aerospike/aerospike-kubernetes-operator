@@ -667,7 +667,8 @@ type RevisionUpdateStrategy struct {
 	// batch size; ScaleUpFirst uses 1.
 	// With only AP namespaces it is allowed with any number of racks. With a strong-consistency
 	// namespace it follows the rules of rollingUpdateBatchSize: two or more racks, and every
-	// namespace rack-enabled and configured in more than one rack.
+	// namespace rack-enabled and configured in more than one rack. Like rollingUpdateBatchSize,
+	// it cannot be set when forceBlockFromRoster leaves only one rack in the roster.
 	// +optional
 	BatchSize *intstr.IntOrString `json:"batchSize,omitempty"`
 

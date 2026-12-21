@@ -402,19 +402,6 @@ var _ = Describe("Rack enabled cluster webhook validation", func() {
 
 					Expect(envtests.K8sClient.Create(ctx, aeroCluster)).To(Succeed())
 				})
-
-				// revisionUpdateStrategy.batchSize counts racks the way rollingUpdateBatchSize does, so a
-				// force-blocked rack still counts toward the two racks an SC cluster needs.
-				It("allows create when only one rack remains in roster and revisionUpdateStrategy.batchSize is set", func() {
-					aeroCluster := createMultiRackSCCluster(nsName,
-						"/rack1/xvda", "/rack2/xvdb")
-					aeroCluster.Spec.RackConfig.Racks[0].ForceBlockFromRoster = ptr.To(true)
-					aeroCluster.Spec.RackConfig.RevisionUpdateStrategy = &asdbv1.RevisionUpdateStrategy{
-						BatchSize: ptr.To(intstr.FromInt32(1)),
-					}
-
-					Expect(envtests.K8sClient.Create(ctx, aeroCluster)).To(Succeed())
-				})
 			})
 
 			Context("negative", func() {
@@ -486,6 +473,29 @@ var _ = Describe("Rack enabled cluster webhook validation", func() {
 						).
 						Validate(err)
 				})
+
+				// With one rack left in the roster every roster replica sits in that rack, so a revision
+				// batch can hold all replicas of some partitions, as on a single-rack SC cluster.
+				It("rejects create when only one rack remains in roster and revisionUpdateStrategy.batchSize is set",
+					func() {
+						aeroCluster := createMultiRackSCCluster(nsName,
+							"/rack1/xvda", "/rack2/xvdb")
+						aeroCluster.Spec.RackConfig.Racks[0].ForceBlockFromRoster = ptr.To(true)
+						aeroCluster.Spec.RackConfig.RevisionUpdateStrategy = &asdbv1.RevisionUpdateStrategy{
+							BatchSize: ptr.To(intstr.FromInt32(2)),
+						}
+
+						err := envtests.K8sClient.Create(ctx, aeroCluster)
+						Expect(err).To(HaveOccurred())
+
+						envtests.NewStatusErrorMatcher().
+							WithMessageSubstrings(
+								testutil.WebhookErrorPrefix,
+								"with only one rack in roster, cannot use rollingUpdateBatchSize or scaleDownBatchSize "+
+									"or revisionUpdateStrategy.batchSize",
+							).
+							Validate(err)
+					})
 
 				It("rejects create when only one rack remains in roster and scaleDownBatchSize is set", func() {
 					aeroCluster := createMultiRackSCCluster(nsName,

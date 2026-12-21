@@ -1606,9 +1606,10 @@ func validateRackCountConstraints(remainingRacks int, rackConfig *asdbv1.RackCon
 		return fmt.Errorf("all racks cannot have forceBlockFromRoster enabled. At least one rack must remain in the roster")
 	}
 
-	if remainingRacks == 1 &&
-		(rackConfig.RollingUpdateBatchSize != nil || rackConfig.ScaleDownBatchSize != nil) {
-		return fmt.Errorf("with only one rack in roster, cannot use rollingUpdateBatchSize or scaleDownBatchSize")
+	if remainingRacks == 1 && (rackConfig.RollingUpdateBatchSize != nil || rackConfig.ScaleDownBatchSize != nil ||
+		rackConfig.HasRevisionUpdateBatchSize()) {
+		return fmt.Errorf("with only one rack in roster, cannot use rollingUpdateBatchSize or scaleDownBatchSize " +
+			"or revisionUpdateStrategy.batchSize")
 	}
 
 	return nil
@@ -2973,7 +2974,8 @@ func validateLoadBalancerAddress(address, fieldName string, advertiseIPv6 bool) 
 // roster replica of some partitions leaves them unavailable and scale-down rolls back on
 // every pass. A cluster with an SC namespace therefore gets the rack rules of
 // rollingUpdateBatchSize, which keep each partition's replicas in different racks while a
-// batch leaves one rack.
+// batch leaves one rack. validateRackCountConstraints also rejects it, like
+// rollingUpdateBatchSize, when forceBlockFromRoster leaves only one rack in the roster.
 func validateRevisionUpdateBatchSize(cluster *asdbv1.AerospikeCluster) error {
 	const fieldPath = "spec.rackConfig.revisionUpdateStrategy.batchSize"
 
