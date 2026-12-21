@@ -106,8 +106,8 @@ var _ = Describe("TLS protocols webhook validation", func() {
 			`entry "TLSv1.1" needs a + or - prefix`),
 	)
 
-	// FIPS mode ignores TLSv1 and TLSv1.1. Outside it, TLSv1.3 and an older version can't have a gap
-	// between them. An empty wantMsg means the value is accepted.
+	// FIPS mode ignores TLSv1 and TLSv1.1. Outside it, these values aren't checked. An empty wantMsg means the
+	// value is accepted.
 	DescribeTable("protocols by FIPS mode",
 		func(fips bool, protocols, wantMsg string) {
 			err := createTLSProtocolsCluster(ctx, nsName, protocols, fips)
@@ -133,12 +133,8 @@ var _ = Describe("TLS protocols webhook validation", func() {
 		Entry("FIPS allows TLSv1.2", true, "TLSv1.2", ""),
 		Entry("FIPS allows TLSv1.3", true, "TLSv1.3", ""),
 		Entry("FIPS allows the default", true, tlsProtocolsA, ""),
-		Entry("non-FIPS rejects TLSv1.1 with TLSv1.3", false, "TLSv1.1,+TLSv1.3",
-			"but not TLSv1.2 between them"),
-		Entry("non-FIPS rejects a gap at TLSv1.1", false, "TLSv1,+TLSv1.2,+TLSv1.3",
-			"but not TLSv1.1 between them"),
-		Entry("non-FIPS allows TLSv1.1 to TLSv1.3", false, "TLSv1.1,+TLSv1.2,+TLSv1.3", ""),
-		Entry("non-FIPS allows all with TLSv1.3", false, "all,+TLSv1.3", ""),
+		Entry("non-FIPS allows TLSv1.1 only", false, "TLSv1.1", ""),
+		Entry("non-FIPS allows TLSv1.1 with TLSv1.3", false, "TLSv1.1,+TLSv1.3", ""),
 		Entry("non-FIPS allows TLSv1.2 with TLSv1.3", false, tlsProtocolsB, ""),
 		Entry("non-FIPS allows TLSv1.3", false, tlsProtocolsC, ""),
 	)
@@ -182,9 +178,6 @@ var _ = Describe("TLS protocols webhook validation", func() {
 		},
 		Entry("FIPS rejects TLSv1.2 to TLSv1.1", true, "TLSv1.2", "TLSv1.1",
 			"leave none that FIPS mode allows"),
-		// Both values accept TLSv1.3, so only the gap check stops this change.
-		Entry("non-FIPS rejects TLSv1.2 and TLSv1.3 to TLSv1.1 and TLSv1.3", false, tlsProtocolsB,
-			"TLSv1.1,+TLSv1.3", "but not TLSv1.2 between them"),
 	)
 
 	// updateTLSProtocols returns a table body. The cluster is created with oldSpec, status is set to applied

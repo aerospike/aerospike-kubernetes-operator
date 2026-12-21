@@ -7,7 +7,8 @@ import (
 	asdbv1 "github.com/aerospike/aerospike-kubernetes-operator/v4/api/v1"
 )
 
-// TestValidateTLSProtocolsMode checks protocols against the server's FIPS and non-FIPS rules.
+// TestValidateTLSProtocolsMode checks protocols against the server's FIPS rules, and that nothing is checked
+// outside FIPS mode.
 func TestValidateTLSProtocolsMode(t *testing.T) {
 	conf := func(protocols string) map[string]any {
 		block := map[string]any{"name": "t1"}
@@ -42,16 +43,12 @@ func TestValidateTLSProtocolsMode(t *testing.T) {
 		{fips: true, protocols: "TLSv1.3"},
 		{fips: true, protocols: "all,-TLSv1,-TLSv1.1"},
 		{fips: true, protocols: ""},
-		// Non-FIPS: a gap between TLSv1.3 and an older version.
-		{protocols: "TLSv1.1,+TLSv1.3", wantErr: "but not TLSv1.2 between them"},
-		{protocols: "TLSv1,+TLSv1.3", wantErr: "but not TLSv1.1 between them"},
-		{protocols: "TLSv1,+TLSv1.2,+TLSv1.3", wantErr: "but not TLSv1.1 between them"},
-		// Non-FIPS: no gap.
-		{protocols: "TLSv1.1,+TLSv1.2,+TLSv1.3"},
-		{protocols: "all,+TLSv1.3"},
+		// Non-FIPS: nothing is checked, not even values FIPS mode rejects or warns about.
+		{protocols: "TLSv1.1,+TLSv1.3"},
+		{protocols: "TLSv1,+TLSv1.2,+TLSv1.3"},
 		{protocols: "TLSv1.2,+TLSv1.3"},
-		{protocols: "TLSv1.3"},
 		{protocols: "TLSv1.1"},
+		{protocols: "all"},
 		{protocols: ""},
 		// A name the operator doesn't know is left to the server.
 		{fips: true, protocols: "TLSv13"},

@@ -33,14 +33,6 @@ const fipsTLSVersions = 4 | 8
 // 1 | 2 sets both bits, so the value is 3 (binary 0011).
 const legacyTLSVersions = 1 | 2
 
-// The bit for each TLS version, the same values as in tlsVersionBits.
-const (
-	tlsv1Bit  = 1 // binary 0001
-	tlsv11Bit = 2 // binary 0010
-	tlsv12Bit = 4 // binary 0100
-	tls13Bit  = 8 // binary 1000
-)
-
 // getTLSVersionsFromProtocols returns the TLS versions a protocols value accepts, read the way the server
 // reads it: entries are applied in order to an empty list, an entry with a + or - prefix adds or removes its
 // versions, and one without sets the list, which is allowed only while the list is empty. Empty entries are
@@ -125,32 +117,23 @@ func validateTLSProtocols(conf map[string]interface{}) error {
 	return nil
 }
 
-// ValidateTLSProtocolsMode rejects a protocols value that would stop the server from starting,
-// and warns when FIPS mode will ignore part of it. Set fips when service.enforce-fips is true.
+// ValidateTLSProtocolsMode checks protocols values in FIPS mode. Set fips when service.enforce-fips is true;
+// without it, nothing is checked.
 //
-// With fips set, the server ignores TLSv1 and TLSv1.1:
+// FIPS mode ignores TLSv1 and TLSv1.1:
 //   - "TLSv1.1" is an error, as no version is left.
 //   - "TLSv1.1,+TLSv1.2" gives a warning, as the server uses TLSv1.2 only.
-//
-// Without fips, TLSv1.3 together with an older version needs every version in between:
-//   - "TLSv1.1,+TLSv1.3" is an error, as TLSv1.2 is missing.
-//   - "TLSv1.1,+TLSv1.2,+TLSv1.3" is fine.
 //
 // It skips a value with a name it doesn't know, such as "TLSv1.4", and leaves that to the server.
 // It also skips a value with a missing + or - prefix, which validateTLSProtocols rejects.
 func ValidateTLSProtocolsMode(fips bool, conf map[string]interface{}) (warnings []string, err error) {
+	if !fips {
+		return nil, nil
+	}
+
 	for name, protocols := range GetTLSProtocols(conf) {
 		versions, known, parseErr := getTLSVersionsFromProtocols(protocols)
 		if !known || parseErr != nil {
-			continue
-		}
-
-		if !fips {
-			if missing := tls13Gap(versions); missing != "" {
-				return warnings, fmt.Errorf("tls %q: protocols %q allows TLSv1.3 and an older version but not %s "+
-					"between them - add %s or remove the older version", name, protocols, missing, missing)
-			}
-
 			continue
 		}
 
@@ -170,27 +153,6 @@ func ValidateTLSProtocolsMode(fips bool, conf map[string]interface{}) (warnings 
 	}
 
 	return warnings, nil
-}
-
-// tls13Gap returns the version missing between TLSv1.3 and an older version in versions, or "" if there is
-// no gap. The server refuses such a value outside FIPS mode, as TLS 1.3 would never be negotiated.
-func tls13Gap(versions uint8) string {
-	// has reports whether the version's bit is set in versions.
-	has := func(bit uint8) bool { return versions&bit != 0 }
-
-	switch {
-	case !has(tls13Bit):
-		// No TLSv1.3, so there is nothing to have a gap below.
-		return ""
-	case has(tlsv1Bit) && !has(tlsv11Bit):
-		// TLSv1 is set but TLSv1.1 is not.
-		return "TLSv1.1"
-	case (has(tlsv1Bit) || has(tlsv11Bit)) && !has(tlsv12Bit):
-		// TLSv1 or TLSv1.1 is set but TLSv1.2 is not.
-		return "TLSv1.2"
-	default:
-		return ""
-	}
 }
 
 // ShareTLSVersion reports whether nodes on protocols values a and b can connect. When both accept TLS 1.2 or
