@@ -52,6 +52,25 @@ var PredefinedRoles = map[string]struct{}{
 	"write-masked":   {},
 }
 
+// backupRestoreRoles are predefined only on servers started with --preview backup-restore.
+// Their privileges are not in Privileges: the Go client has no privilege codes for them yet.
+var backupRestoreRoles = map[string]struct{}{
+	"backup-admin":  {},
+	"restore-admin": {},
+}
+
+// IsPredefinedRole indicates if the server treats roleName as a predefined role,
+// given the preview features it is started with.
+func IsPredefinedRole(roleName string, previewFeatures []string) bool {
+	if _, ok := PredefinedRoles[roleName]; ok {
+		return true
+	}
+
+	_, ok := backupRestoreRoles[roleName]
+
+	return ok && IsPreviewFeatureEnabled(previewFeatures, PreviewFeatureBackupRestore)
+}
+
 // Expect at least one user with these required roles.
 var requiredRoles = []string{
 	"sys-admin",
@@ -107,6 +126,7 @@ func IsAerospikeAccessControlValid(aerospikeClusterSpec *AerospikeClusterSpec) (
 		aerospikeClusterSpec.AerospikeAccessControl.Roles,
 		*aerospikeClusterSpec.AerospikeConfig,
 		nsNames,
+		aerospikeClusterSpec.PreviewFeatures,
 	)
 	if err != nil {
 		return false, err
@@ -117,6 +137,7 @@ func IsAerospikeAccessControlValid(aerospikeClusterSpec *AerospikeClusterSpec) (
 	// Validate users.
 	_, err = isUserSpecValid(
 		aerospikeClusterSpec.Image, aerospikeClusterSpec.AerospikeAccessControl.Users, roleMap,
+		aerospikeClusterSpec.PreviewFeatures,
 	)
 	if err != nil {
 		return false, err
@@ -192,6 +213,7 @@ func validateRoleQuotaParam(
 // present across all racks, used to validate namespace-scoped privileges.
 func isRoleSpecValid(
 	roles []AerospikeRoleSpec, aerospikeConfigSpec AerospikeConfigSpec, nsNames sets.Set[string],
+	previewFeatures []string,
 ) (bool, error) {
 	seenRoles := map[string]bool{}
 	for _, roleSpec := range roles {
@@ -205,7 +227,7 @@ func isRoleSpecValid(
 
 		seenRoles[roleSpec.Name] = true
 
-		if _, ok := PredefinedRoles[roleSpec.Name]; ok {
+		if IsPredefinedRole(roleSpec.Name, previewFeatures) {
 			// Cannot modify or add predefined roles.
 			return false, fmt.Errorf("cannot create or modify predefined role: %s", roleSpec.Name)
 		}
@@ -397,7 +419,7 @@ func subset(first, second []string) bool {
 
 // isUserSpecValid indicates if input user specification is valid.
 func isUserSpecValid(
-	image string, users []AerospikeUserSpec, roles map[string]AerospikeRoleSpec,
+	image string, users []AerospikeUserSpec, roles map[string]AerospikeRoleSpec, previewFeatures []string,
 ) (bool, error) {
 	requiredRolesUserFound := false
 	seenUsers := map[string]bool{}
@@ -436,9 +458,7 @@ func isUserSpecValid(
 
 			if _, ok := roles[roleName]; !ok {
 				// Check is this is a predefined role.
-				_, ok = PredefinedRoles[roleName]
-
-				if !ok {
+				if !IsPredefinedRole(roleName, previewFeatures) {
 					// Neither a specified role nor a predefined role.
 					return false, fmt.Errorf(
 						"user '%s' has non-existent role %s", userSpec.Name,
