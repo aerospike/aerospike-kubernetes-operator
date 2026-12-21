@@ -662,6 +662,8 @@ func validateAccessControlUpdate(
 	return validateUsersAuthModeUpdate(oldUsers, newUsers)
 }
 
+// validateImageUpdate checks an image change between the enterprise and federal editions.
+// It returns nil for any other image change.
 func validateImageUpdate(oldSpec, newSpec *asdbv1.AerospikeClusterSpec) error {
 	oldImage := oldSpec.Image
 	newImage := newSpec.Image
