@@ -316,3 +316,62 @@ var _ = Describe("AerospikeBackup update with a backup service config the curren
 			}).Should(BeTrue())
 		})
 	})
+
+var _ = Describe("AerospikeBackup validation with a backup-mode server backup service", Ordered, func() {
+	ctx := context.TODO()
+
+	var (
+		backupNsNm types.NamespacedName
+		absNsNm    types.NamespacedName
+	)
+
+	BeforeAll(func() {
+		absNsNm = uniqueNamespacedName("server-mode-abs")
+		Expect(backupconfig.CreateStubBackupServiceWithSpec(ctx, envtests.K8sClient, absNsNm,
+			backupconfig.BackupServiceServerModeImage, backupconfig.BackupServiceServerModeConfig(), nil),
+		).To(Succeed())
+	})
+
+	AfterAll(func() {
+		backupconfig.DeleteStubBackupService(ctx, envtests.K8sClient, absNsNm)
+	})
+
+	BeforeEach(func() {
+		backupNsNm = uniqueNamespacedName("server-mode-backup")
+	})
+
+	AfterEach(func() {
+		deleteBackup(ctx, backupNsNm)
+	})
+
+	Context("Deploy validation", func() {
+		Context("spec.config", func() {
+			Context("positive", func() {
+				It("accepts a routine on S3 storage", func() {
+					backup := buildServerModeBackupCR(backupNsNm, absNsNm, nil)
+
+					Expect(envtests.K8sClient.Create(ctx, backup)).To(Succeed())
+				})
+			})
+
+			Context("negative", func() {
+				DescribeTable("rejects a routine the server cannot back up",
+					func(mutateRoutine func(routine map[string]interface{}), errSubstr string) {
+						backup := buildServerModeBackupCR(backupNsNm, absNsNm, mutateRoutine)
+
+						err := envtests.K8sClient.Create(ctx, backup)
+						Expect(err).To(HaveOccurred())
+						envtests.NewStatusErrorMatcher().
+							WithMessageSubstrings(testutil.BackupWebhookErrorPrefix, `backup-mode "server"`, errSubstr).
+							Validate(err)
+					},
+					Entry("storage that is not S3",
+						func(routine map[string]interface{}) { routine["storage"] = "local" }, "storage"),
+					Entry("routine option of the scan mode",
+						func(routine map[string]interface{}) { routine["node-list"] = []string{"10.0.0.1:3000"} },
+						"node-list"),
+				)
+			})
+		})
+	})
+})

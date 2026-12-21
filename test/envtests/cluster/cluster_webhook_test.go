@@ -204,6 +204,46 @@ var _ = Describe("AerospikeCluster validation", func() {
 			)
 		})
 
+		Context("spec.aerospikeConfig (default-ttl -1)", func() {
+			withDefaultTTL := func(imageVersion string, nsTTL, setTTL int) *asdbv1.AerospikeCluster {
+				aeroCluster := testCluster.CreateAerospikeClusterPost640(
+					clusterNamespacedName, 1, testutil.GetEnterpriseImage(imageVersion),
+				)
+				ns := aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyNamespace].([]interface{})[0].(map[string]interface{})
+				ns["default-ttl"] = nsTTL
+				ns["nsup-period"] = 60
+				ns["sets"] = []interface{}{
+					map[string]interface{}{"name": "s1", "default-ttl": setTTL},
+				}
+
+				return aeroCluster
+			}
+
+			DescribeTable("allows set default-ttl -1 (never expire)",
+				func(imageVersion string) {
+					Expect(envtests.K8sClient.Create(ctx, withDefaultTTL(imageVersion, 0, -1))).To(Succeed())
+				},
+				Entry("7.0.0.26", "7.0.0.26"),
+				Entry("8.2.0.1", "8.2.0.1"),
+				Entry("8.2.1.0", "8.2.1.0"),
+			)
+
+			DescribeTable("rejects values the server does not accept",
+				func(nsTTL, setTTL int, wantSubstr string) {
+					err := envtests.K8sClient.Create(ctx, withDefaultTTL("8.2.1.0", nsTTL, setTTL))
+					Expect(err).To(HaveOccurred())
+
+					envtests.NewStatusErrorMatcher().
+						WithMessageSubstrings(testutil.WebhookErrorPrefix, wantSubstr).
+						Validate(err)
+				},
+				Entry("set default-ttl -2", 0, -2,
+					"namespaces.0.sets.0.default-ttl Must be greater than or equal to -1"),
+				Entry("namespace default-ttl -1", -1, 0,
+					"namespaces.0.default-ttl Must be greater than or equal to 0"),
+			)
+		})
+
 		Context("spec.storage", func() {
 			Context("negative", func() {
 				It("rejects when volumes are missing", func() {
@@ -673,6 +713,55 @@ var _ = Describe("AerospikeCluster validation", func() {
 					aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyNamespace] = []interface{}{ns}
 
 					Expect(envtests.K8sClient.Create(ctx, aeroCluster)).To(Succeed())
+				})
+			})
+		})
+
+		Context("spec.previewFeatures (backup-restore)", func() {
+			Context("positive", func() {
+				It("accepts backup-restore with its config keys", func() {
+					aeroCluster := testCluster.CreateAerospikeClusterPost640(
+						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.BackupRestoreServerVersion),
+					)
+					aeroCluster.Spec.PreviewFeatures = []string{asdbv1.PreviewFeatureBackupRestore}
+					serviceConf := aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyService].(map[string]interface{})
+					serviceConf[asdbv1.ConfKeyServiceMaxBackupThreads] = 64
+					serviceConf[asdbv1.ConfKeyServiceMaxRestoreThreads] = 64
+
+					Expect(envtests.K8sClient.Create(ctx, aeroCluster)).To(Succeed())
+				})
+			})
+
+			Context("negative", func() {
+				It("rejects backup-restore config keys without previewFeatures opt-in", func() {
+					aeroCluster := testCluster.CreateAerospikeClusterPost640(
+						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.BackupRestoreServerVersion),
+					)
+					serviceConf := aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyService].(map[string]interface{})
+					serviceConf[asdbv1.ConfKeyServiceMaxRestoreThreads] = 64
+
+					err := envtests.K8sClient.Create(ctx, aeroCluster)
+					Expect(err).To(HaveOccurred())
+
+					envtests.NewStatusErrorMatcher().
+						WithMessageSubstrings(testutil.WebhookErrorPrefix,
+							"max-restore-threads", "not listed in spec.previewFeatures").
+						Validate(err)
+				})
+
+				It("rejects backup-restore with a server version that does not have it", func() {
+					aeroCluster := testCluster.CreateAerospikeClusterPost640(
+						clusterNamespacedName, 1, testutil.GetEnterpriseImage(testutil.IndexCheckpointPreviewServerVersion),
+					)
+					aeroCluster.Spec.PreviewFeatures = []string{asdbv1.PreviewFeatureBackupRestore}
+
+					err := envtests.K8sClient.Create(ctx, aeroCluster)
+					Expect(err).To(HaveOccurred())
+
+					envtests.NewStatusErrorMatcher().
+						WithMessageSubstrings(testutil.WebhookErrorPrefix,
+							"preview feature", "requires server version").
+						Validate(err)
 				})
 			})
 		})

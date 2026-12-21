@@ -470,7 +470,7 @@ func GetBackupDataPaths(k8sClient client.Client, backup *asdbv1beta1.AerospikeBa
 	if err := wait.PollUntilContextTimeout(testCtx, interval, timeout, true,
 		func(_ context.Context) (bool, error) {
 			for routineName := range config.BackupRoutines {
-				backups, err := serviceClient.GetFullBackupsForRoutine(routineName)
+				backups, err := serviceClient.GetFullBackupsForRoutine(string(routineName))
 				if err != nil {
 					return false, nil
 				}

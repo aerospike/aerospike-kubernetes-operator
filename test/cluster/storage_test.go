@@ -16,6 +16,7 @@ import (
 
 	asdbv1 "github.com/aerospike/aerospike-kubernetes-operator/v4/api/v1"
 	"github.com/aerospike/aerospike-kubernetes-operator/v4/test"
+	"github.com/aerospike/aerospike-kubernetes-operator/v4/test/testutil"
 )
 
 // * Test
@@ -370,7 +371,22 @@ var _ = Describe(
 
 								pod := getPodForMountOptionsTest(aeroCluster)
 
-								validateWorkDirSubPathMounts(pod, workDirectory, asdbv1.DefaultWorkDirectory)
+								validateWorkDirSubPathMounts(pod, asdbv1.DefaultWorkDirectory)
+							})
+
+							It("Should also mount the restore subPath with the backup-restore preview feature", func() {
+								aeroCluster := createDummyAerospikeCluster(clusterNamespacedName, 2)
+								aeroCluster.Spec.Image = testutil.GetEnterpriseImage(testutil.BackupRestoreServerVersion)
+								aeroCluster.Spec.PreviewFeatures = []string{asdbv1.PreviewFeatureBackupRestore}
+								Expect(DeployCluster(k8sClient, ctx, aeroCluster)).ShouldNot(HaveOccurred())
+
+								By("Getting the deployed pod")
+
+								pod := getPodForMountOptionsTest(aeroCluster)
+
+								validateWorkDirSubPathMounts(
+									pod, asdbv1.DefaultWorkDirectory, asdbv1.WorkDirSubPathRestore,
+								)
 							})
 						})
 
@@ -388,7 +404,7 @@ var _ = Describe(
 
 									pod := getPodForMountOptionsTest(aeroCluster)
 
-									validateWorkDirSubPathMounts(pod, workDirectory, asdbv1.DefaultWorkDirectory)
+									validateWorkDirSubPathMounts(pod, asdbv1.DefaultWorkDirectory)
 								},
 							)
 
@@ -403,7 +419,7 @@ var _ = Describe(
 
 									pod := getPodForMountOptionsTest(aeroCluster)
 
-									validateWorkDirSubPathMounts(pod, workDirectory, "/opt/aerospike/data")
+									validateWorkDirSubPathMounts(pod, "/opt/aerospike/data")
 								},
 							)
 							It(
@@ -1028,10 +1044,12 @@ func validateContainerMountOptions(
 	validateMountOptions(mountOptions, expectedMountOptions)
 }
 
-// validateWorkDirSubPathMounts validates that workdir volume has both smd and usr subpath mounts
-// on the aerospike server container.
-func validateWorkDirSubPathMounts(pod *v1.Pod, volumeName, workDirPath string) {
-	for _, subPath := range []string{asdbv1.WorkDirSubPathSmd, asdbv1.WorkDirSubPathUsr} {
+// validateWorkDirSubPathMounts validates that workdir volume has the smd and usr subpath mounts, and any
+// extraSubPaths, on the aerospike server container.
+func validateWorkDirSubPathMounts(pod *v1.Pod, workDirPath string, extraSubPaths ...string) {
+	subPaths := append([]string{asdbv1.WorkDirSubPathSmd, asdbv1.WorkDirSubPathUsr}, extraSubPaths...)
+
+	for _, subPath := range subPaths {
 		var found bool
 
 		expectedPath := filepath.Join(workDirPath, subPath)
@@ -1042,7 +1060,7 @@ func validateWorkDirSubPathMounts(pod *v1.Pod, volumeName, workDirPath string) {
 			}
 
 			for _, vm := range pod.Spec.Containers[idx].VolumeMounts {
-				if vm.Name == volumeName && vm.SubPath == subPath && vm.MountPath == expectedPath {
+				if vm.Name == workDirectory && vm.SubPath == subPath && vm.MountPath == expectedPath {
 					found = true
 					break
 				}
@@ -1050,6 +1068,6 @@ func validateWorkDirSubPathMounts(pod *v1.Pod, volumeName, workDirPath string) {
 		}
 
 		Expect(found).To(BeTrue(), "volume %s not mounted with subPath %s at path %s",
-			volumeName, subPath, expectedPath)
+			workDirectory, subPath, expectedPath)
 	}
 }

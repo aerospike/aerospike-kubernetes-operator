@@ -1793,8 +1793,6 @@ func validatePreviewFeatures(
 ) (admission.Warnings, error) {
 	var warnings admission.Warnings
 
-	enabledSet := sets.New[string](cluster.Spec.PreviewFeatures...)
-
 	for _, name := range cluster.Spec.PreviewFeatures {
 		info, known := asdbv1.PreviewFeatureVersions[name]
 		if !known {
@@ -1844,7 +1842,11 @@ func validatePreviewFeatures(
 		return warnings, err
 	}
 
-	if !checkpointGA && !enabledSet.Has(asdbv1.PreviewFeatureIndexCheckpoint) {
+	checkpointEnabled := asdbv1.IsPreviewFeatureEnabled(
+		cluster.Spec.PreviewFeatures, asdbv1.PreviewFeatureIndexCheckpoint,
+	)
+
+	if !checkpointGA && !checkpointEnabled {
 		for idx := range cluster.Spec.RackConfig.Racks {
 			rack := &cluster.Spec.RackConfig.Racks[idx]
 
@@ -1854,7 +1856,44 @@ func validatePreviewFeatures(
 		}
 	}
 
+	// backup-restore has no GA version yet, so its keys always need the opt-in.
+	if !asdbv1.IsPreviewFeatureEnabled(cluster.Spec.PreviewFeatures, asdbv1.PreviewFeatureBackupRestore) {
+		for idx := range cluster.Spec.RackConfig.Racks {
+			rack := &cluster.Spec.RackConfig.Racks[idx]
+
+			if err := validateNoBackupRestoreKeys(rack.AerospikeConfig.Value); err != nil {
+				return warnings, err
+			}
+		}
+	}
+
 	return warnings, nil
+}
+
+// backupRestoreServiceKeys are the service-context keys the server accepts only with --preview backup-restore.
+var backupRestoreServiceKeys = []string{
+	asdbv1.ConfKeyServiceMaxBackupThreads,
+	asdbv1.ConfKeyServiceMaxRestoreThreads,
+}
+
+// validateNoBackupRestoreKeys rejects any backup-restore config key when "backup-restore" is absent
+// from spec.previewFeatures: the server refuses to start with them.
+func validateNoBackupRestoreKeys(config map[string]interface{}) error {
+	serviceConf, ok := config[asdbv1.ConfKeyService].(map[string]interface{})
+	if !ok {
+		return nil
+	}
+
+	for _, key := range backupRestoreServiceKeys {
+		if _, has := serviceConf[key]; has {
+			return fmt.Errorf(
+				"aerospikeConfig.service has %s configured but %q is not listed in spec.previewFeatures",
+				key, asdbv1.PreviewFeatureBackupRestore,
+			)
+		}
+	}
+
+	return nil
 }
 
 // indexCheckpointNamespaceKeys are the namespace-context keys the server gates behind
@@ -1918,6 +1957,23 @@ var allowUnsafeLuaMinByBaseVersion = map[string]string{
 	"8.1.2": "8.1.2.2",
 }
 
+// validateTLS13Version rejects TLSv1.3 in protocols on a server older than minVersionForTLS13, which refuses
+// to start with it.
+func validateTLS13Version(version string, config map[string]interface{}) error {
+	if cmp, err := lib.CompareVersions(version, minVersionForTLS13); err != nil || cmp >= 0 {
+		return nil
+	}
+
+	for name, protocols := range validation.GetTLSProtocols(config) {
+		if strings.Contains(strings.ToLower(protocols), "tlsv1.3") {
+			return fmt.Errorf("tls %q: protocols %q: TLSv1.3 requires Aerospike Server >= %s, and image "+
+				"version %s refuses to start with it", name, protocols, minVersionForTLS13, version)
+		}
+	}
+
+	return nil
+}
+
 // validateAllowUnsafeLua rejects mod-lua.allow-unsafe-lua on server builds that do not
 // recognize the config. The key is rejected whenever it is set, including an explicit
 // false, because an older server fails at startup on an unknown config name.
@@ -1970,6 +2026,10 @@ func validateAerospikeConfig(
 	// On schema lines where allow-unsafe-lua arrived in a patch, reject builds
 	// older than that line's backport. Other versions are left to schema validation.
 	if err := validateAllowUnsafeLua(version, configSpec.Value); err != nil {
+		return nil, err
+	}
+
+	if err := validateTLS13Version(version, configSpec.Value); err != nil {
 		return nil, err
 	}
 
@@ -2288,7 +2348,52 @@ func validateAerospikeConfigUpdate(
 		return err
 	}
 
+	if err := validateTLSProtocolsUpdate(incomingSpec, outgoingSpec, currentStatus); err != nil {
+		return err
+	}
+
 	return validateNsConfUpdateFromStatus(incomingSpec, currentStatus)
+}
+
+// validateTLSProtocolsUpdate rejects a protocols change that shares no TLS version with a value nodes may still
+// run: the old spec value, or the last applied one while a rolling restart is in progress. Nodes on the two
+// values couldn't connect. Going back to the last applied value is allowed, so a split cluster can be
+// recovered, and a cluster that never completed a reconcile isn't checked.
+func validateTLSProtocolsUpdate(incomingSpec, outgoingSpec, currentStatus *asdbv1.AerospikeConfigSpec) error {
+	if currentStatus == nil {
+		return nil
+	}
+
+	appliedValues := validation.GetTLSProtocols(currentStatus.Value)
+	oldValues := validation.GetTLSProtocols(outgoingSpec.Value)
+
+	for name, newValue := range validation.GetTLSProtocols(incomingSpec.Value) {
+		oldValue, exists := oldValues[name]
+		if !exists || newValue == oldValue {
+			continue
+		}
+
+		running := []string{oldValue}
+
+		if appliedValue, applied := appliedValues[name]; applied {
+			if newValue == appliedValue {
+				continue
+			}
+
+			running = append(running, appliedValue)
+		}
+
+		for _, value := range running {
+			if !validation.ShareTLSVersion(value, newValue) {
+				return fmt.Errorf("tls %q: protocols %q and %q share no TLS version, so nodes on %q couldn't "+
+					"connect to restarted nodes during the rolling restart. Change it in two steps, through a "+
+					"value that accepts both, e.g. %q, and let each rolling restart finish", name, value, newValue,
+					value, validation.TLSProtocolsTwoStepExample)
+			}
+		}
+	}
+
+	return nil
 }
 
 func validateNetworkPolicyUpdate(oldPolicy, newPolicy *asdbv1.AerospikeNetworkPolicy) error {

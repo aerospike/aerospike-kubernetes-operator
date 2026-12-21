@@ -2,17 +2,25 @@ package restore
 
 import (
 	"encoding/json"
+	"fmt"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
+	asdbv1 "github.com/aerospike/aerospike-kubernetes-operator/v4/api/v1"
 	asdbv1beta1 "github.com/aerospike/aerospike-kubernetes-operator/v4/api/v1beta1"
+	"github.com/aerospike/aerospike-kubernetes-operator/v4/test"
+	"github.com/aerospike/aerospike-kubernetes-operator/v4/test/backup"
+	backupservice "github.com/aerospike/aerospike-kubernetes-operator/v4/test/backup_service"
+	"github.com/aerospike/aerospike-kubernetes-operator/v4/test/cluster"
 )
 
 var _ = Describe(
-	"Restore Test", func() {
+	"Restore Test", Ordered, ContinueOnFailure, func() {
 		var (
 			restore     *asdbv1beta1.AerospikeRestore
 			err         error
@@ -21,6 +29,11 @@ var _ = Describe(
 				Name:      "sample-restore",
 			}
 		)
+
+		BeforeAll(func() {
+			DeferCleanup(deleteScanModeRestorePrereqs)
+			deployScanModeRestorePrereqs()
+		})
 
 		AfterEach(func() {
 			Expect(deleteRestore(k8sClient, restore)).ToNot(HaveOccurred())
@@ -227,3 +240,118 @@ var _ = Describe(
 				)
 			})
 	})
+
+// deployScanModeRestorePrereqs deploys the backup service, the source cluster with data and its backup, and the
+// destination cluster that the scan-mode restore specs use.
+func deployScanModeRestorePrereqs() {
+	By("Deploy Backup Service")
+
+	backupService, err := backupservice.NewBackupServiceWithTLSSecretMounts(
+		test.GetNamespacedName("backup-service", namespace))
+	Expect(err).ToNot(HaveOccurred())
+
+	backupService.Spec.Service = &asdbv1beta1.Service{
+		Type: corev1.ServiceTypeLoadBalancer,
+	}
+
+	backupServiceName = backupService.Name
+	backupServiceNamespace = backupService.Namespace
+
+	err = backupservice.DeployBackupService(k8sClient, backupService)
+	Expect(err).ToNot(HaveOccurred())
+
+	cascadeDeleteTrue := true
+
+	By(fmt.Sprintf("Deploy source Aerospike Cluster: %s", sourceAerospikeClusterNsNm.String()))
+	aeroCluster := cluster.CreateBasicTLSCluster(sourceAerospikeClusterNsNm, 2)
+	aeroCluster.Spec.Storage.BlockVolumePolicy.InputCascadeDelete = &cascadeDeleteTrue
+	aeroCluster.Spec.Storage.FileSystemVolumePolicy.InputCascadeDelete = &cascadeDeleteTrue
+
+	err = cluster.DeployCluster(k8sClient, testCtx, aeroCluster)
+	Expect(err).ToNot(HaveOccurred())
+
+	aeroCluster, err = cluster.GetCluster(k8sClient, testCtx, sourceAerospikeClusterNsNm)
+	Expect(err).ToNot(HaveOccurred())
+
+	err = cluster.WriteDataToCluster(
+		aeroCluster, k8sClient, []string{"test"},
+	)
+	Expect(err).NotTo(HaveOccurred())
+
+	backupObj, err := backup.NewBackupWithTLS(backupNsNm)
+	Expect(err).ToNot(HaveOccurred())
+
+	// Point to current suite's backup service
+	backupObj.Spec.BackupService.Name = backupServiceName
+	backupObj.Spec.BackupService.Namespace = backupServiceNamespace
+
+	err = backup.CreateBackup(k8sClient, backupObj)
+	Expect(err).ToNot(HaveOccurred())
+
+	backupDataPaths, err := backup.GetBackupDataPaths(k8sClient, backupObj)
+	Expect(err).ToNot(HaveOccurred())
+
+	pkgLog.Info(fmt.Sprintf("BackupDataPaths: %v", backupDataPaths))
+	Expect(backupDataPaths).ToNot(BeEmpty())
+
+	// Example backupDataPath = "test-sample-backup-test-routine/backup/1722353745635/data/test"
+	backupDataPath = backupDataPaths[0]
+
+	By(fmt.Sprintf("Deploy destination Aerospike Cluster: %s", destinationAerospikeClusterNsNm.String()))
+	aeroCluster = cluster.CreateBasicTLSCluster(destinationAerospikeClusterNsNm, 2)
+	aeroCluster.Spec.Storage.BlockVolumePolicy.InputCascadeDelete = &cascadeDeleteTrue
+	aeroCluster.Spec.Storage.FileSystemVolumePolicy.InputCascadeDelete = &cascadeDeleteTrue
+
+	err = cluster.DeployCluster(k8sClient, testCtx, aeroCluster)
+	Expect(err).ToNot(HaveOccurred())
+}
+
+// deleteScanModeRestorePrereqs deletes what deployScanModeRestorePrereqs deployed.
+func deleteScanModeRestorePrereqs() {
+	By("Delete Aerospike Cluster")
+
+	aeroClusters := []asdbv1.AerospikeCluster{
+		{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      sourceAerospikeClusterNsNm.Name,
+				Namespace: sourceAerospikeClusterNsNm.Namespace,
+			},
+		},
+		{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      destinationAerospikeClusterNsNm.Name,
+				Namespace: destinationAerospikeClusterNsNm.Namespace,
+			},
+		},
+	}
+
+	for idx := range aeroClusters {
+		aeroCluster := aeroClusters[idx]
+		Expect(cluster.DeleteCluster(k8sClient, testCtx, &aeroCluster)).ToNot(HaveOccurred())
+		Expect(cluster.CleanupPVC(k8sClient, aeroCluster.Namespace, aeroCluster.Name)).ToNot(HaveOccurred())
+	}
+
+	By("Delete Backup")
+
+	backupObj := asdbv1beta1.AerospikeBackup{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      backupNsNm.Name,
+			Namespace: backupNsNm.Namespace,
+		},
+	}
+
+	err := backup.DeleteBackup(k8sClient, &backupObj)
+	Expect(err).ToNot(HaveOccurred())
+
+	By("Delete Backup Service")
+
+	backupService := asdbv1beta1.AerospikeBackupService{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      backupServiceName,
+			Namespace: backupServiceNamespace,
+		},
+	}
+
+	err = backupservice.DeleteBackupService(k8sClient, &backupService)
+	Expect(err).ToNot(HaveOccurred())
+}
