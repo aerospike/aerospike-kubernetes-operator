@@ -1172,6 +1172,8 @@ func validateConcurrentRackRevisions(oldObj, newObj *asdbv1.AerospikeCluster) er
 // in AP and SC, and the survivors floor and roster-majority checks are SC only
 // (pkg/validation already allows AP size < RF); those three apply to ScaleDownFirst only.
 // The worst batch is the first rack: DistributeItems always gives it the most pods.
+// Whether a batch may leave an SC rack together is checked for both strategies by
+// validateRevisionUpdateBatchSize, which applies the rack rules of rollingUpdateBatchSize.
 func validateRackRevisionChange(oldObj, newObj *asdbv1.AerospikeCluster) error {
 	const notAllowed = "rack revision change is not allowed"
 
@@ -1235,7 +1237,8 @@ func validateRackRevisionChange(oldObj, newObj *asdbv1.AerospikeCluster) error {
 		}
 
 		// Scale-up-first keeps the live count at or above spec.size. The floors below
-		// assume a batch of pods leaves before any new pod exists.
+		// assume a batch of pods leaves before any new pod exists. Its batch still leaves
+		// together; validateRevisionUpdateBatchSize keeps that safe for SC.
 		if scaleUpFirst {
 			continue
 		}

@@ -795,8 +795,8 @@ func TestHasRackRevisionChange(t *testing.T) {
 // TestValidateRackRevisionChangeByStrategy runs every case under both strategies. ScaleUpFirst
 // adds new pods before any old pod leaves, so it skips the size-1 and SC sizing rules. SC
 // replication-factor 1 is rejected under both: each old pod stays the only copy of some
-// partitions until it leaves. AP is never blocked by batch size, rack count or
-// replication-factor.
+// partitions until it leaves. AP is blocked only when a ScaleDownFirst step would leave no
+// node up. The SC rack rules for batchSize are tested in TestValidateRevisionUpdateBatchSize.
 func TestValidateRackRevisionChangeByStrategy(t *testing.T) {
 	two := ptr.To(intstr.FromInt32(2))
 

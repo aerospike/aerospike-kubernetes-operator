@@ -98,9 +98,10 @@ var _ = Describe(
 							},
 						)
 
-						// A single rack has no copy in another rack, and a batch of replication-factor
-						// pods can hold every copy of some records, so only the migration wait before
-						// each batch is removed keeps the data.
+						// AP only: SC rejects a batch on a single rack. A single rack has no copy in
+						// another rack, and a batch of replication-factor pods can hold every copy of
+						// some records, so only the migration wait before each batch is removed keeps
+						// the data.
 						DescribeTable(
 							"Should keep every record on a single rack with revisionUpdateStrategy.batchSize",
 							func(rf int) {
