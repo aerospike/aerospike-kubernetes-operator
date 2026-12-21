@@ -2721,7 +2721,10 @@ func validateImage(spec *asdbv1.AerospikeClusterSpec) error {
 	}
 
 	// Validate image type. Only enterprise and federal image allowed for now.
-	if !asdbv1.IsEnterprise(spec.Image) && !asdbv1.IsFederal(spec.Image) {
+	// Match the edition word anywhere in the image, not just in the repository name,
+	// so that existing clusters with the word only in the registry, path or tag still pass.
+	image := strings.ToLower(spec.Image)
+	if !strings.Contains(image, "enterprise") && !strings.Contains(image, "federal") {
 		return fmt.Errorf("image %q is not supported: only Enterprise and Federal editions are allowed", spec.Image)
 	}
 

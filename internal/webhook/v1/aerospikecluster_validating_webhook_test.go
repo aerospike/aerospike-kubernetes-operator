@@ -262,3 +262,28 @@ func TestValidatePKIAuthSupportForUBI(t *testing.T) {
 		})
 	}
 }
+
+// TestValidateImageEdition checks that the edition word is matched anywhere in the image,
+// so images that have it only in the registry, path or tag still pass.
+func TestValidateImageEdition(t *testing.T) {
+	tests := []struct {
+		image   string
+		wantErr bool
+	}{
+		{image: "aerospike/aerospike-server-enterprise:8.1.0.0", wantErr: false},
+		{image: "aerospike/aerospike-server-federal:8.1.0.0", wantErr: false},
+		{image: "harbor.corp/aerospike-enterprise/server:8.1.0.0", wantErr: false},
+		{image: "aerospike/aerospike-server:8.1.0.0-enterprise", wantErr: false},
+		{image: "registry.corp/federal/aerospike-server:8.1.0.0", wantErr: false},
+		{image: "aerospike/aerospike-server:8.1.0.0", wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.image, func(t *testing.T) {
+			err := validateImage(&asdbv1.AerospikeClusterSpec{Image: tc.image})
+			if (err != nil) != tc.wantErr {
+				t.Errorf("validateImage() error = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
+}
