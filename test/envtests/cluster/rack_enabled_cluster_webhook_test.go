@@ -403,13 +403,13 @@ var _ = Describe("Rack enabled cluster webhook validation", func() {
 					Expect(envtests.K8sClient.Create(ctx, aeroCluster)).To(Succeed())
 				})
 
-				// Unlike rollingUpdateBatchSize and scaleDownBatchSize, revisionUpdate.batchSize
-				// has no rack-count rule.
-				It("allows create when only one rack remains in roster and revisionUpdate.batchSize is set", func() {
+				// revisionUpdateStrategy.batchSize counts racks the way rollingUpdateBatchSize does, so a
+				// force-blocked rack still counts toward the two racks an SC cluster needs.
+				It("allows create when only one rack remains in roster and revisionUpdateStrategy.batchSize is set", func() {
 					aeroCluster := createMultiRackSCCluster(nsName,
 						"/rack1/xvda", "/rack2/xvdb")
 					aeroCluster.Spec.RackConfig.Racks[0].ForceBlockFromRoster = ptr.To(true)
-					aeroCluster.Spec.RackConfig.RevisionUpdate = &asdbv1.RevisionUpdate{
+					aeroCluster.Spec.RackConfig.RevisionUpdateStrategy = &asdbv1.RevisionUpdateStrategy{
 						BatchSize: ptr.To(intstr.FromInt32(1)),
 					}
 

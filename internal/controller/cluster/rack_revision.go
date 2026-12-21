@@ -76,7 +76,7 @@ func (r *SingleClusterReconciler) setRevisionRollingOutCondition(ctx context.Con
 		Message: fmt.Sprintf(
 			"Migrating rack %d from revision %q to %q with %s (old %d, new %d/%d Pods)",
 			rack.newRack.Rack.ID, rack.oldRack.Rack.Revision, rack.newRack.Rack.Revision,
-			r.aeroCluster.Spec.RackConfig.GetRevisionUpdateStrategy(),
+			r.aeroCluster.Spec.RackConfig.GetRevisionUpdateStrategyType(),
 			rack.oldReplicas(), rack.newReplicas(), rack.newRack.Size,
 		),
 	})
@@ -222,7 +222,7 @@ func (r *SingleClusterReconciler) applyRevisionScaleStep(
 	oldRack, newRack := rack.oldRack, rack.newRack
 	oldReplicas, newReplicas := rack.oldReplicas(), rack.newReplicas()
 	delta := nextRevisionScaleStep(
-		rackConfig.GetRevisionUpdateStrategy(), oldReplicas, newReplicas, newRack.Size,
+		rackConfig.GetRevisionUpdateStrategyType(), oldReplicas, newReplicas, newRack.Size,
 		rackConfig.GetRevisionUpdateBatchCount(newRack.Size),
 	)
 
@@ -272,7 +272,7 @@ func (r *SingleClusterReconciler) applyRevisionScaleStep(
 // minPods is filled before any old pod is removed. A target of 0 drains the old pods.
 // batch is treated as 1 when it is below 1.
 func nextRevisionScaleStep(
-	strategy asdbv1.RevisionUpdateStrategy, oldReplicas, newReplicas, target, batch int32,
+	strategy asdbv1.RevisionUpdateStrategyType, oldReplicas, newReplicas, target, batch int32,
 ) int32 {
 	if batch < 1 {
 		batch = 1
@@ -300,7 +300,7 @@ func nextRevisionScaleStep(
 //     pods are added before old pods leave, so the rack never goes below target. The
 //     surge is capped at target, so a shrinking rack with a large batch removes old pods
 //     before adding any instead of growing past what it already runs.
-func rackPodCountBounds(strategy asdbv1.RevisionUpdateStrategy, target, batch int32) (minPods, maxPods int32) {
+func rackPodCountBounds(strategy asdbv1.RevisionUpdateStrategyType, target, batch int32) (minPods, maxPods int32) {
 	if strategy.IsScaleUpFirst() {
 		return target, target + min(batch, target)
 	}
@@ -310,11 +310,11 @@ func rackPodCountBounds(strategy asdbv1.RevisionUpdateStrategy, target, batch in
 
 // revisionScaleDownBatch is the batch scaleDownRack splits a step's leaving old-revision pods
 // into. A ScaleDownFirst rack sized by rollingUpdateBatchSize passes that setting through, as
-// before revisionUpdate.batchSize existed, so those clusters keep their exact behaviour. In
+// before revisionUpdateStrategy.batchSize existed, so those clusters keep their exact behaviour. In
 // every other case the step's delta, already resolved against the rack's target, leaves as
 // one batch, so a percentage means the same pod count when adding and when removing pods.
 func revisionScaleDownBatch(rackConfig *asdbv1.RackConfig, delta int32) *intstr.IntOrString {
-	if !rackConfig.GetRevisionUpdateStrategy().IsScaleUpFirst() && !rackConfig.HasRevisionUpdateBatchSize() {
+	if !rackConfig.GetRevisionUpdateStrategyType().IsScaleUpFirst() && !rackConfig.HasRevisionUpdateBatchSize() {
 		return rackConfig.RollingUpdateBatchSize
 	}
 

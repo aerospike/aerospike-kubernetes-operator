@@ -13,7 +13,7 @@ import (
 // walkRevisionScaleSteps runs nextRevisionScaleStep to completion and returns every total
 // seen and every step taken: positive adds new-revision pods, negative removes old-revision pods.
 func walkRevisionScaleSteps(
-	t *testing.T, strategy asdbv1.RevisionUpdateStrategy, old, newReplicas, target, batch int32,
+	t *testing.T, strategy asdbv1.RevisionUpdateStrategyType, old, newReplicas, target, batch int32,
 ) (totals, steps []int32) {
 	t.Helper()
 
@@ -47,7 +47,7 @@ func walkRevisionScaleSteps(
 func TestNextRevisionScaleStep(t *testing.T) {
 	tests := []struct {
 		name                            string
-		strategy                        asdbv1.RevisionUpdateStrategy
+		strategy                        asdbv1.RevisionUpdateStrategyType
 		wantSteps                       []int32
 		old, newReplicas, target, batch int32
 	}{
@@ -139,7 +139,7 @@ func TestRevisionScaleDownBatch(t *testing.T) {
 		{
 			name: "ScaleDownFirst with batchSize removes the step in one batch",
 			rackConfig: asdbv1.RackConfig{
-				RollingUpdateBatchSize: &rolling, RevisionUpdate: &asdbv1.RevisionUpdate{BatchSize: &revision},
+				RollingUpdateBatchSize: &rolling, RevisionUpdateStrategy: &asdbv1.RevisionUpdateStrategy{BatchSize: &revision},
 			},
 			want: ptr.To(intstr.FromInt32(3)),
 		},
@@ -147,7 +147,7 @@ func TestRevisionScaleDownBatch(t *testing.T) {
 			name: "ScaleUpFirst removes the step in one batch",
 			rackConfig: asdbv1.RackConfig{
 				RollingUpdateBatchSize: &rolling,
-				RevisionUpdate:         &asdbv1.RevisionUpdate{Strategy: asdbv1.RevisionUpdateScaleUpFirst},
+				RevisionUpdateStrategy: &asdbv1.RevisionUpdateStrategy{Type: asdbv1.RevisionUpdateScaleUpFirst},
 			},
 			want: ptr.To(intstr.FromInt32(3)),
 		},

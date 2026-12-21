@@ -625,7 +625,7 @@ func TestPodsLeavingFirstRack(t *testing.T) {
 }
 
 // TestPodsLeavingFirstRackUsesRevisionBatch checks that the webhook resolves the same
-// revision batch as the controller: revisionUpdate.batchSize wins over rollingUpdateBatchSize.
+// revision batch as the controller: revisionUpdateStrategy.batchSize wins over rollingUpdateBatchSize.
 func TestPodsLeavingFirstRackUsesRevisionBatch(t *testing.T) {
 	tests := []struct {
 		rolling, revision *intstr.IntOrString
@@ -645,7 +645,7 @@ func TestPodsLeavingFirstRackUsesRevisionBatch(t *testing.T) {
 			cluster := rackRevisionCluster(
 				9, []string{"v1", "v1", "v1"}, test.rolling, []interface{}{nsConfig("test", 2, true)},
 			)
-			cluster.Spec.RackConfig.RevisionUpdate = &asdbv1.RevisionUpdate{BatchSize: test.revision}
+			cluster.Spec.RackConfig.RevisionUpdateStrategy = &asdbv1.RevisionUpdateStrategy{BatchSize: test.revision}
 
 			if got := podsLeavingFirstRack(cluster); got != test.want {
 				t.Errorf("got %d pods leaving, want %d", got, test.want)
@@ -837,7 +837,7 @@ func TestValidateRackRevisionChangeByStrategy(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		for _, strategy := range []asdbv1.RevisionUpdateStrategy{
+		for _, strategy := range []asdbv1.RevisionUpdateStrategyType{
 			asdbv1.RevisionUpdateScaleDownFirst, asdbv1.RevisionUpdateScaleUpFirst,
 		} {
 			t.Run(tt.name+"/"+string(strategy), func(t *testing.T) {
@@ -846,7 +846,7 @@ func TestValidateRackRevisionChangeByStrategy(t *testing.T) {
 				oldObj := rackRevisionCluster(tt.size, tt.revisions, nil, namespaces)
 				newObj := rackRevisionCluster(tt.size, changed, nil, namespaces)
 				newObj.Spec.RackConfig.Namespaces = tt.rackAware
-				newObj.Spec.RackConfig.RevisionUpdate = &asdbv1.RevisionUpdate{Strategy: strategy, BatchSize: tt.batch}
+				newObj.Spec.RackConfig.RevisionUpdateStrategy = &asdbv1.RevisionUpdateStrategy{Type: strategy, BatchSize: tt.batch}
 
 				wantErr := tt.scaleDownErr
 				if strategy.IsScaleUpFirst() {

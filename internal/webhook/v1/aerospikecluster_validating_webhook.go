@@ -1204,7 +1204,7 @@ func validateRackRevisionChange(oldObj, newObj *asdbv1.AerospikeCluster) error {
 	}
 
 	rackConfig := &newObj.Spec.RackConfig
-	scaleUpFirst := rackConfig.GetRevisionUpdateStrategy().IsScaleUpFirst()
+	scaleUpFirst := rackConfig.GetRevisionUpdateStrategyType().IsScaleUpFirst()
 
 	leaving := podsLeavingFirstRack(newObj)
 	survivors := newObj.Spec.Size - leaving
@@ -1213,7 +1213,7 @@ func validateRackRevisionChange(oldObj, newObj *asdbv1.AerospikeCluster) error {
 	// leaving pod to the survivors, so one is enough there; SC has stricter floors below.
 	if !scaleUpFirst && survivors < 1 {
 		return fmt.Errorf("%s: %d of %d nodes would go down at once, so no node would remain; lower "+
-			"spec.rackConfig.revisionUpdate.batchSize or use ScaleUpFirst", notAllowed, leaving, newObj.Spec.Size)
+			"spec.rackConfig.revisionUpdateStrategy.batchSize or use ScaleUpFirst", notAllowed, leaving, newObj.Spec.Size)
 	}
 
 	// Rejecting on the first namespace that breaks a rule means every namespace has to
@@ -2963,17 +2963,29 @@ func validateLoadBalancerAddress(address, fieldName string, advertiseIPv6 bool) 
 	return fmt.Errorf("%s %q must be an IPv4 address, an IPv6 address, or an FQDN", fieldName, address)
 }
 
-// validateRevisionUpdateBatchSize checks the value of revisionUpdate.batchSize, single rack
-// included. Old pods leave through scaleDownRack, which quiesces the batch and waits for
-// migrations before deleting it, so the rack rules of rollingUpdateBatchSize do not apply.
-// validateRackRevisionChange checks the batch against the namespaces when a revision changes.
+// validateRevisionUpdateBatchSize checks revisionUpdateStrategy.batchSize. A step's old pods leave
+// together through scaleDownRack. In AP that is safe on any number of racks: each batch is
+// quiesced and drained to the survivors before it is deleted. In SC quiesce moves master
+// ownership, but the roster replicas stay on the leaving pods, so a batch that holds every
+// roster replica of some partitions leaves them unavailable and scale-down rolls back on
+// every pass. A cluster with an SC namespace therefore gets the rack rules of
+// rollingUpdateBatchSize, which keep each partition's replicas in different racks while a
+// batch leaves one rack.
 func validateRevisionUpdateBatchSize(cluster *asdbv1.AerospikeCluster) error {
+	const fieldPath = "spec.rackConfig.revisionUpdateStrategy.batchSize"
+
 	rackConfig := &cluster.Spec.RackConfig
 	if !rackConfig.HasRevisionUpdateBatchSize() {
 		return nil
 	}
 
-	return validateIntOrStringField(rackConfig.RevisionUpdate.BatchSize, "spec.rackConfig.revisionUpdate.batchSize")
+	for _, conf := range getNsConfForNamespaces(rackConfig) {
+		if conf.scEnabled {
+			return validateBatchSize(rackConfig.RevisionUpdateStrategy.BatchSize, fieldPath, true, cluster)
+		}
+	}
+
+	return validateIntOrStringField(rackConfig.RevisionUpdateStrategy.BatchSize, fieldPath)
 }
 
 // validateBatchSize checks a batch-size field at fieldPath: rollingUpdateBatchSize

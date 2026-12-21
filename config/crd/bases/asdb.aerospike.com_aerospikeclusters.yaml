@@ -8949,9 +8949,9 @@ spec:
                       type: object
                     nullable: true
                     type: array
-                  revisionUpdate:
+                  revisionUpdateStrategy:
                     description: |-
-                      RevisionUpdate configures how a rack revision change replaces pods: the strategy and
+                      RevisionUpdateStrategy configures how a rack revision change replaces pods: its type and
                       the number of pods per rack in each step.
                     properties:
                       batchSize:
@@ -8963,10 +8963,13 @@ spec:
                           revision change. A percentage is of the rack's target size, rounded up.
                           When unset: ScaleDownFirst uses rollingUpdateBatchSize, so existing clusters keep their
                           batch size; ScaleUpFirst uses 1.
+                          With only AP namespaces it is allowed with any number of racks. With a strong-consistency
+                          namespace it follows the rules of rollingUpdateBatchSize: two or more racks, and every
+                          namespace rack-enabled and configured in more than one rack.
                         x-kubernetes-int-or-string: true
-                      strategy:
+                      type:
                         description: |-
-                          Strategy is how a rack revision change replaces pods.
+                          Type is how a rack revision change replaces pods.
                           ScaleDownFirst (default): one rack at a time; a batch of old-revision pods is removed
                           before new-revision pods are added, so the rack dips below its target size.
                           ScaleUpFirst: one rack at a time; each step adds a batch of new-revision pods and, once
@@ -18910,9 +18913,9 @@ spec:
                       type: object
                     nullable: true
                     type: array
-                  revisionUpdate:
+                  revisionUpdateStrategy:
                     description: |-
-                      RevisionUpdate configures how a rack revision change replaces pods: the strategy and
+                      RevisionUpdateStrategy configures how a rack revision change replaces pods: its type and
                       the number of pods per rack in each step.
                     properties:
                       batchSize:
@@ -18924,10 +18927,13 @@ spec:
                           revision change. A percentage is of the rack's target size, rounded up.
                           When unset: ScaleDownFirst uses rollingUpdateBatchSize, so existing clusters keep their
                           batch size; ScaleUpFirst uses 1.
+                          With only AP namespaces it is allowed with any number of racks. With a strong-consistency
+                          namespace it follows the rules of rollingUpdateBatchSize: two or more racks, and every
+                          namespace rack-enabled and configured in more than one rack.
                         x-kubernetes-int-or-string: true
-                      strategy:
+                      type:
                         description: |-
-                          Strategy is how a rack revision change replaces pods.
+                          Type is how a rack revision change replaces pods.
                           ScaleDownFirst (default): one rack at a time; a batch of old-revision pods is removed
                           before new-revision pods are added, so the rack dips below its target size.
                           ScaleUpFirst: one rack at a time; each step adds a batch of new-revision pods and, once
