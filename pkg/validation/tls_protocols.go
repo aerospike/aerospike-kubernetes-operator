@@ -125,13 +125,19 @@ func validateTLSProtocols(conf map[string]interface{}) error {
 	return nil
 }
 
-// ValidateTLSProtocolsMode checks protocols the way the server reads them in FIPS or non-FIPS mode.
-// fips is service.enforce-fips true, which the webhook requires for FIPS.
-//   - FIPS: TLS 1.0 and 1.1 are ignored, with a warning. The server refuses to start if nothing is left.
-//   - Non-FIPS: the server refuses to start if TLSv1.3 and an older version have a gap between them.
+// ValidateTLSProtocolsMode rejects a protocols value that would stop the server from starting,
+// and warns when FIPS mode will ignore part of it. Set fips when service.enforce-fips is true.
 //
-// A value with a name not in tlsVersionBits is left to the server. A value with another error is skipped:
-// validateTLSProtocols reports it.
+// With fips set, the server ignores TLSv1 and TLSv1.1:
+//   - "TLSv1.1" is an error, as no version is left.
+//   - "TLSv1.1,+TLSv1.2" gives a warning, as the server uses TLSv1.2 only.
+//
+// Without fips, TLSv1.3 together with an older version needs every version in between:
+//   - "TLSv1.1,+TLSv1.3" is an error, as TLSv1.2 is missing.
+//   - "TLSv1.1,+TLSv1.2,+TLSv1.3" is fine.
+//
+// It skips a value with a name it doesn't know, such as "TLSv1.4", and leaves that to the server.
+// It also skips a value with a missing + or - prefix, which validateTLSProtocols rejects.
 func ValidateTLSProtocolsMode(fips bool, conf map[string]interface{}) (warnings []string, err error) {
 	for name, protocols := range GetTLSProtocols(conf) {
 		versions, known, parseErr := getTLSVersionsFromProtocols(protocols)
