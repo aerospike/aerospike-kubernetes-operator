@@ -17,101 +17,6 @@ import (
 	"github.com/aerospike/aerospike-kubernetes-operator/v4/pkg/utils"
 )
 
-// rackPodCountBounds is the fewest and most pods (old + new revision) a rack may run
-// while its revision changes:
-//   - ScaleDownFirst: [target − batch, target]. A batch of old pods leaves before new
-//     pods are added, so the rack dips below target and never goes above it.
-//   - ScaleUpFirst: [target, target + min(batch, target)]. New
-//     pods are added before old pods leave, so the rack never goes below target. The
-//     surge is capped at target, so a shrinking rack with a large batch removes old pods
-//     before adding any instead of growing past what it already runs.
-func rackPodCountBounds(strategy asdbv1.RevisionUpdateStrategy, target, batch int32) (minPods, maxPods int32) {
-	if strategy.IsScaleUpFirst() {
-		return target, target + min(batch, target)
-	}
-
-	return max(target-batch, 0), target
-}
-
-// nextRevisionScaleStep decides the next scale step of a rack revision change for every
-// strategy. It returns a signed pod count: positive adds that many new-revision pods,
-// negative removes that many old-revision pods, and 0 means the rack is done. The logic
-// is the same for every strategy; only the bounds from rackPodCountBounds differ:
-//   - Scale up while the new revision is short of target and the rack is below maxPods:
-//     add min(batch, target − new, maxPods − total).
-//   - Otherwise scale down while old pods remain and the rack is above minPods:
-//     remove min(batch, old, total − minPods), with the full batch.
-//
-// It stores no state: everything comes from the replica counts, so switching strategy
-// in the middle of a migration just continues from where the rack is. A rack below
-// minPods is filled before any old pod is removed. A target of 0 drains the old pods.
-// batch is treated as 1 when it is below 1.
-func nextRevisionScaleStep(
-	strategy asdbv1.RevisionUpdateStrategy, oldReplicas, newReplicas, target, batch int32,
-) int32 {
-	if batch < 1 {
-		batch = 1
-	}
-
-	minPods, maxPods := rackPodCountBounds(strategy, target, batch)
-	total := oldReplicas + newReplicas
-
-	if newReplicas < target && total < maxPods {
-		return min(batch, target-newReplicas, maxPods-total)
-	}
-
-	if oldReplicas > 0 && total > minPods {
-		return -min(batch, oldReplicas, total-minPods)
-	}
-
-	return 0
-}
-
-// applyRevisionScaleStep applies one nextRevisionScaleStep to a single rack: it scales up
-// the new-revision StatefulSet or scales down the old one.
-func (r *SingleClusterReconciler) applyRevisionScaleStep(
-	ctx context.Context, rack *revisionRack, ignorablePodNames sets.Set[string],
-) common.ReconcileResult {
-	rackConfig := &r.aeroCluster.Spec.RackConfig
-	oldRack, newRack := rack.oldRack, rack.newRack
-	oldReplicas, newReplicas := rack.oldReplicas(), rack.newReplicas()
-	delta := nextRevisionScaleStep(
-		rackConfig.GetRevisionUpdateStrategy(), oldReplicas, newReplicas, newRack.Size,
-		rackConfig.GetRevisionUpdateBatchCount(newRack.Size),
-	)
-
-	if delta > 0 {
-		r.Log.Info(
-			"Replacing rack revision: scaling up new revision",
-			"rackID", newRack.Rack.ID, "from", newReplicas, "to", newReplicas+delta,
-		)
-
-		tempState := &RackState{Rack: newRack.Rack, Size: newReplicas + delta}
-		if res := r.reconcileRack(ctx, rack.newSts, tempState, ignorablePodNames, nil); !res.IsSuccess {
-			return res
-		}
-
-		return common.ReconcileRequeueAfter(1)
-	}
-
-	if delta < 0 {
-		removed := -delta
-		r.Log.Info(
-			"Replacing rack revision: scaling down old revision",
-			"statefulSet", utils.GetNamespacedName(rack.oldSts), "batchSize", removed,
-		)
-
-		tempState := &RackState{Rack: oldRack.Rack, Size: oldReplicas - removed}
-		_, res := r.scaleDownRack(
-			ctx, rack.oldSts, tempState, ignorablePodNames, revisionScaleDownBatch(rackConfig, removed),
-		)
-
-		return res
-	}
-
-	return common.ReconcileSuccess()
-}
-
 // reconcileRevisionChanges finishes rack revision changes one rack at a time, in spec
 // order. It returns success only when no revision-changed rack has work left.
 func (r *SingleClusterReconciler) reconcileRevisionChanges(
@@ -126,12 +31,40 @@ func (r *SingleClusterReconciler) reconcileRevisionChanges(
 			continue
 		}
 
-		if res := r.reconcileRevisionChangedRacks(ctx, rackInfo, ignorablePodNames); !res.IsSuccess {
+		if res := r.reconcileRevisionChangedRack(ctx, rackInfo, ignorablePodNames); !res.IsSuccess {
 			return res
 		}
 	}
 
 	return common.ReconcileSuccess()
+}
+
+// reconcileRevisionChangedRack runs one pass of a single rack's revision change: it finishes
+// the rack when no scale step is needed, otherwise waits for every pod to be ready and applies
+// the next scale step.
+func (r *SingleClusterReconciler) reconcileRevisionChangedRack(
+	ctx context.Context, revisionChangedRackInfo revisionChangedRack, ignorablePodNames sets.Set[string],
+) common.ReconcileResult {
+	rack, res := r.loadRevisionRack(ctx, revisionChangedRackInfo)
+	if !res.IsSuccess {
+		return res
+	}
+
+	// The rack reaches its target by alternating scale-up of the new revision StatefulSet with scale-down
+	// of the old one over many reconcile passes.
+	if err := r.setRevisionRollingOutCondition(ctx, rack); err != nil {
+		return common.ReconcileError(err)
+	}
+
+	if handled, res := r.finishRevisionRack(ctx, rack, ignorablePodNames); handled {
+		return res
+	}
+
+	if res := r.waitForRevisionPodsReady(ctx, ignorablePodNames); !res.IsSuccess {
+		return res
+	}
+
+	return r.applyRevisionScaleStep(ctx, rack, ignorablePodNames)
 }
 
 // setRevisionRollingOutCondition writes the RackRevisionRollingOut condition once per pass.
@@ -214,8 +147,7 @@ func (r *SingleClusterReconciler) finishRevisionRack(
 	targetSize := newRack.Size
 
 	if rack.oldSts == nil {
-		// The old STS is not found. This could happen if it was manually deleted.
-		// Instead of assuming completion, we now ensure the new rack is scaled up correctly.
+		// The old STS is gone, for example deleted by hand: bring the new one to its target.
 		r.Log.Info(
 			"Old rack revision STS not found. Ensuring new rack revision STS is at the target size.",
 			"oldStsName", utils.GetNamespacedNameForSTSOrConfigMap(r.aeroCluster,
@@ -223,8 +155,6 @@ func (r *SingleClusterReconciler) finishRevisionRack(
 			),
 		)
 
-		// Use reconcileRack to bring the new rack to its desired state.
-		// This will handle the scale-up logic.
 		return true, r.reconcileRack(ctx, rack.newSts, newRack, ignorablePodNames, nil)
 	}
 
@@ -283,6 +213,101 @@ func (r *SingleClusterReconciler) waitForRevisionPodsReady(
 	return common.ReconcileSuccess()
 }
 
+// applyRevisionScaleStep applies one nextRevisionScaleStep to a single rack: it scales up
+// the new-revision StatefulSet or scales down the old one.
+func (r *SingleClusterReconciler) applyRevisionScaleStep(
+	ctx context.Context, rack *revisionRack, ignorablePodNames sets.Set[string],
+) common.ReconcileResult {
+	rackConfig := &r.aeroCluster.Spec.RackConfig
+	oldRack, newRack := rack.oldRack, rack.newRack
+	oldReplicas, newReplicas := rack.oldReplicas(), rack.newReplicas()
+	delta := nextRevisionScaleStep(
+		rackConfig.GetRevisionUpdateStrategy(), oldReplicas, newReplicas, newRack.Size,
+		rackConfig.GetRevisionUpdateBatchCount(newRack.Size),
+	)
+
+	if delta > 0 {
+		r.Log.Info(
+			"Replacing rack revision: scaling up new revision",
+			"rackID", newRack.Rack.ID, "from", newReplicas, "to", newReplicas+delta,
+		)
+
+		tempState := &RackState{Rack: newRack.Rack, Size: newReplicas + delta}
+		if res := r.reconcileRack(ctx, rack.newSts, tempState, ignorablePodNames, nil); !res.IsSuccess {
+			return res
+		}
+
+		return common.ReconcileRequeueAfter(1)
+	}
+
+	if delta < 0 {
+		removed := -delta
+		r.Log.Info(
+			"Replacing rack revision: scaling down old revision",
+			"statefulSet", utils.GetNamespacedName(rack.oldSts), "batchSize", removed,
+		)
+
+		tempState := &RackState{Rack: oldRack.Rack, Size: oldReplicas - removed}
+		_, res := r.scaleDownRack(
+			ctx, rack.oldSts, tempState, ignorablePodNames, revisionScaleDownBatch(rackConfig, removed),
+		)
+
+		return res
+	}
+
+	return common.ReconcileSuccess()
+}
+
+// nextRevisionScaleStep decides the next scale step of a rack revision change for every
+// strategy. It returns a signed pod count: positive adds that many new-revision pods,
+// negative removes that many old-revision pods, and 0 means the rack is done. The logic
+// is the same for every strategy; only the bounds from rackPodCountBounds differ:
+//   - Scale up while the new revision is short of target and the rack is below maxPods:
+//     add min(batch, target − new, maxPods − total).
+//   - Otherwise scale down while old pods remain and the rack is above minPods:
+//     remove min(batch, old, total − minPods), with the full batch.
+//
+// It stores no state: everything comes from the replica counts, so switching strategy
+// in the middle of a migration just continues from where the rack is. A rack below
+// minPods is filled before any old pod is removed. A target of 0 drains the old pods.
+// batch is treated as 1 when it is below 1.
+func nextRevisionScaleStep(
+	strategy asdbv1.RevisionUpdateStrategy, oldReplicas, newReplicas, target, batch int32,
+) int32 {
+	if batch < 1 {
+		batch = 1
+	}
+
+	minPods, maxPods := rackPodCountBounds(strategy, target, batch)
+	total := oldReplicas + newReplicas
+
+	if newReplicas < target && total < maxPods {
+		return min(batch, target-newReplicas, maxPods-total)
+	}
+
+	if oldReplicas > 0 && total > minPods {
+		return -min(batch, oldReplicas, total-minPods)
+	}
+
+	return 0
+}
+
+// rackPodCountBounds is the fewest and most pods (old + new revision) a rack may run
+// while its revision changes:
+//   - ScaleDownFirst: [target − batch, target]. A batch of old pods leaves before new
+//     pods are added, so the rack dips below target and never goes above it.
+//   - ScaleUpFirst: [target, target + min(batch, target)]. New
+//     pods are added before old pods leave, so the rack never goes below target. The
+//     surge is capped at target, so a shrinking rack with a large batch removes old pods
+//     before adding any instead of growing past what it already runs.
+func rackPodCountBounds(strategy asdbv1.RevisionUpdateStrategy, target, batch int32) (minPods, maxPods int32) {
+	if strategy.IsScaleUpFirst() {
+		return target, target + min(batch, target)
+	}
+
+	return max(target-batch, 0), target
+}
+
 // revisionScaleDownBatch is the batch scaleDownRack splits a step's leaving old-revision pods
 // into. A ScaleDownFirst rack sized by rollingUpdateBatchSize passes that setting through, as
 // before revisionUpdate.batchSize existed, so those clusters keep their exact behaviour. In
@@ -296,29 +321,4 @@ func revisionScaleDownBatch(rackConfig *asdbv1.RackConfig, delta int32) *intstr.
 	batch := intstr.FromInt32(delta)
 
 	return &batch
-}
-
-func (r *SingleClusterReconciler) reconcileRevisionChangedRacks(
-	ctx context.Context, revisionChangedRackInfo revisionChangedRack, ignorablePodNames sets.Set[string],
-) common.ReconcileResult {
-	rack, res := r.loadRevisionRack(ctx, revisionChangedRackInfo)
-	if !res.IsSuccess {
-		return res
-	}
-
-	// The rack reaches its target by alternating scale-up of the new revision StatefulSet with scale-down
-	// of the old one over many reconcile passes.
-	if err := r.setRevisionRollingOutCondition(ctx, rack); err != nil {
-		return common.ReconcileError(err)
-	}
-
-	if handled, res := r.finishRevisionRack(ctx, rack, ignorablePodNames); handled {
-		return res
-	}
-
-	if res := r.waitForRevisionPodsReady(ctx, ignorablePodNames); !res.IsSuccess {
-		return res
-	}
-
-	return r.applyRevisionScaleStep(ctx, rack, ignorablePodNames)
 }

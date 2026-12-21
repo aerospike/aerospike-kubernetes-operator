@@ -1882,8 +1882,7 @@ func LoadBulkDataInCluster(
 }
 
 // CheckBulkDataInCluster reports how many of the numKeys records written by LoadBulkDataInCluster are still readable
-// in the namespace. It returns a COUNT rather than a bool. Each read is retried by the client policy; a record that
-// still fails to read, or is not found, counts as a miss, not an error.
+// in the namespace. It returns a COUNT rather than a bool. A missing record is a miss, not an error.
 func CheckBulkDataInCluster(
 	aeroCluster *asdbv1.AerospikeCluster,
 	k8sClient client.Client,
@@ -1918,7 +1917,6 @@ func CheckBulkDataInCluster(
 		// client's policy; both mean "not there", and neither is a test failure on its
 		// own — the caller asserts on the total.
 		record, getErr := asClient.Get(rp, key)
-
 		if getErr != nil || record == nil {
 			continue
 		}

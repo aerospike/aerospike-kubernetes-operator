@@ -76,41 +76,28 @@ func TestValidateUpdateSkipsUnchangedSpecDuringDeletion(t *testing.T) {
 }
 
 func TestValidateRevisionUpdateBatchSize(t *testing.T) {
-	two := ptr.To(intstr.FromInt32(2))
-
 	tests := []struct {
-		batch     *intstr.IntOrString
-		name      string
-		wantErr   string
-		strategy  asdbv1.RevisionUpdateStrategy
-		revisions []string
-		rf        int
+		batch   *intstr.IntOrString
+		name    string
+		wantErr string
 	}{
-		{name: "unset is not checked", revisions: []string{"v1"}, rf: 1},
-		{name: "ScaleDownFirst on two racks", batch: two, revisions: []string{"v1", "v1"}, rf: 2},
-		{name: "ScaleDownFirst on one rack", batch: two, revisions: []string{"v1"}, rf: 2},
-		{name: "ScaleDownFirst with replication-factor 1", batch: two, revisions: []string{"v1", "v1"}, rf: 1},
+		{name: "unset is not checked"},
+		{name: "a pod count", batch: ptr.To(intstr.FromInt32(2))},
+		{name: "a percentage", batch: ptr.To(intstr.FromString("50%"))},
 		{
-			name: "ScaleUpFirst on one rack with replication-factor 1", batch: two,
-			strategy: asdbv1.RevisionUpdateScaleUpFirst, revisions: []string{"v1"}, rf: 1,
-		},
-		{
-			name: "ScaleDownFirst with a negative batch", batch: ptr.To(intstr.FromInt32(-1)),
-			revisions: []string{"v1"}, rf: 2,
+			name: "a negative pod count", batch: ptr.To(intstr.FromInt32(-1)),
 			wantErr: "can not use negative spec.rackConfig.revisionUpdate.batchSize",
 		},
 		{
-			name: "ScaleUpFirst above 100 percent", batch: ptr.To(intstr.FromString("150%")),
-			strategy: asdbv1.RevisionUpdateScaleUpFirst, revisions: []string{"v1"}, rf: 1,
+			name: "above 100 percent", batch: ptr.To(intstr.FromString("150%")),
 			wantErr: "must not be greater than 100 percent",
 		},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			cluster := rackRevisionCluster(4, test.revisions, nil, []interface{}{nsConfig("test", test.rf, false)})
-			cluster.Spec.RackConfig.Namespaces = []string{"test"}
-			cluster.Spec.RackConfig.RevisionUpdate = &asdbv1.RevisionUpdate{Strategy: test.strategy, BatchSize: test.batch}
+			cluster := &asdbv1.AerospikeCluster{}
+			cluster.Spec.RackConfig.RevisionUpdate = &asdbv1.RevisionUpdate{BatchSize: test.batch}
 
 			err := validateRevisionUpdateBatchSize(cluster)
 			if test.wantErr == "" {

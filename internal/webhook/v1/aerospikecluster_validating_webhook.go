@@ -1168,9 +1168,9 @@ func validateConcurrentRackRevisions(oldObj, newObj *asdbv1.AerospikeCluster) er
 // the cluster the user is asking for, which is the topology the reconciler will roll. The
 // gate additionally reads oldObj.Status.RackConfig so an in-flight migration keeps the
 // check armed. SC replication-factor <= 1 is rejected for both strategies and any batch.
-// Size 1 is rejected in AP and SC, and the survivors floor and roster-majority checks are
-// SC only (pkg/validation already allows AP size < RF); those three apply to ScaleDownFirst
-// only.
+// A step that leaves no node up (size 1, or one rack replaced in a single batch) is rejected
+// in AP and SC, and the survivors floor and roster-majority checks are SC only
+// (pkg/validation already allows AP size < RF); those three apply to ScaleDownFirst only.
 // The worst batch is the first rack: DistributeItems always gives it the most pods.
 func validateRackRevisionChange(oldObj, newObj *asdbv1.AerospikeCluster) error {
 	const notAllowed = "rack revision change is not allowed"
@@ -1206,13 +1206,15 @@ func validateRackRevisionChange(oldObj, newObj *asdbv1.AerospikeCluster) error {
 	rackConfig := &newObj.Spec.RackConfig
 	scaleUpFirst := rackConfig.GetRevisionUpdateStrategy().IsScaleUpFirst()
 
-	// AP and SC, ScaleDownFirst only: replacing the only node takes the cluster down.
-	if !scaleUpFirst && newObj.Spec.Size == 1 {
-		return fmt.Errorf("%s: spec.size is 1, so the only node would go down", notAllowed)
-	}
-
 	leaving := podsLeavingFirstRack(newObj)
 	survivors := newObj.Spec.Size - leaving
+
+	// AP and SC, ScaleDownFirst only: a step must leave at least one node up. AP drains each
+	// leaving pod to the survivors, so one is enough there; SC has stricter floors below.
+	if !scaleUpFirst && survivors < 1 {
+		return fmt.Errorf("%s: %d of %d nodes would go down at once, so no node would remain; lower "+
+			"spec.rackConfig.revisionUpdate.batchSize or use ScaleUpFirst", notAllowed, leaving, newObj.Spec.Size)
+	}
 
 	// Rejecting on the first namespace that breaks a rule means every namespace has to
 	// satisfy every rule. All rules are SC only: AP has no roster and drains to survivors
@@ -1329,13 +1331,8 @@ func podsLeavingFirstRack(cluster *asdbv1.AerospikeCluster) int32 {
 		firstRackSize++
 	}
 
-	return clampedBatch(&cluster.Spec.RackConfig, firstRackSize)
-}
-
-// clampedBatch is the revision batch for a rack of base pods, as the reconciler resolves it,
-// capped at the rack size. Callers must pass base >= 1.
-func clampedBatch(rackConfig *asdbv1.RackConfig, base int32) int32 {
-	return min(rackConfig.GetRevisionUpdateBatchCount(base), base)
+	// The revision batch as the reconciler resolves it, capped at the rack size.
+	return min(cluster.Spec.RackConfig.GetRevisionUpdateBatchCount(firstRackSize), firstRackSize)
 }
 
 // TODO: FIX

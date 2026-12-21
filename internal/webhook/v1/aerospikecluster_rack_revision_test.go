@@ -132,7 +132,7 @@ func TestValidateRackRevisionChange(t *testing.T) {
 			batch:        ptr.To(intstr.FromString("100%")),
 		},
 
-		// Size 1, AP and SC.
+		// No node left up, AP and SC.
 		{
 			name:         "rejects a bump on a single-node SC cluster",
 			oldSize:      1,
@@ -142,7 +142,7 @@ func TestValidateRackRevisionChange(t *testing.T) {
 			rf:           2,
 			sc:           true,
 			batch:        ptr.To(intstr.FromInt32(1)),
-			wantReject:   []string{"spec.size is 1"},
+			wantReject:   []string{"no node would remain"},
 		},
 		{
 			name:         "rejects a bump on a single-node AP cluster",
@@ -152,7 +152,7 @@ func TestValidateRackRevisionChange(t *testing.T) {
 			newRevisions: []string{"v2"},
 			rf:           2,
 			batch:        ptr.To(intstr.FromInt32(1)),
-			wantReject:   []string{"spec.size is 1"},
+			wantReject:   []string{"no node would remain"},
 		},
 		{
 			name:         "rejects a bump bundled with a scale-down to one node",
@@ -163,7 +163,7 @@ func TestValidateRackRevisionChange(t *testing.T) {
 			rf:           2,
 			sc:           true,
 			batch:        ptr.To(intstr.FromInt32(1)),
-			wantReject:   []string{"spec.size is 1"},
+			wantReject:   []string{"no node would remain"},
 		},
 
 		// RF 1: SC only.
@@ -249,7 +249,7 @@ func TestValidateRackRevisionChange(t *testing.T) {
 			rf:           2,
 			sc:           true,
 			batch:        ptr.To(intstr.FromString("100%")),
-			wantReject:   []string{"5 of 5 nodes", "leaving 0"},
+			wantReject:   []string{"5 of 5 nodes", "no node would remain"},
 		},
 
 		// Batch resolution.
@@ -678,7 +678,7 @@ func TestPodsLeavingFirstRackMatchesDistributeItems(t *testing.T) {
 				)
 
 				topology := asdbv1.DistributeItems(size, utils.Len32(cluster.Spec.RackConfig.Racks))
-				want := clampedBatch(&cluster.Spec.RackConfig, topology[0])
+				want := min(cluster.Spec.RackConfig.GetRevisionUpdateBatchCount(topology[0]), topology[0])
 
 				if got := podsLeavingFirstRack(cluster); got != want {
 					t.Fatalf(
@@ -813,7 +813,7 @@ func TestValidateRackRevisionChangeByStrategy(t *testing.T) {
 	}{
 		{
 			name: "size 1", size: 1, revisions: []string{"v1"}, rf: 1,
-			scaleDownErr: "spec.size is 1",
+			scaleDownErr: "no node would remain",
 		},
 		{
 			name: "SC replication-factor 1", size: 4, revisions: []string{"v1", "v1"}, rf: 1, strongConsistent: true,
@@ -824,6 +824,10 @@ func TestValidateRackRevisionChangeByStrategy(t *testing.T) {
 			rf: 2, strongConsistent: true, scaleDownErr: "not a majority",
 		},
 		{name: "AP, one rack, batch reaches replication-factor", batch: two, size: 4, revisions: []string{"v1"}, rf: 2},
+		{
+			name: "AP, one rack replaced in a single batch", batch: ptr.To(intstr.FromString("100%")), size: 4,
+			revisions: []string{"v1"}, rf: 2, scaleDownErr: "no node would remain",
+		},
 		{name: "AP, one rack, replication-factor 1", batch: two, size: 4, revisions: []string{"v1"}, rf: 1},
 		{name: "AP, two racks, namespace not rack-aware", batch: two, size: 4, revisions: []string{"v1", "v1"}, rf: 2},
 		{

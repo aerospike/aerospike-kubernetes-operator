@@ -575,7 +575,7 @@ var _ = Describe("Rack revision webhook validation", func() {
 						WithMessageSubstrings(
 							testutil.WebhookErrorPrefix,
 							"rack revision change is not allowed",
-							"spec.size is 1",
+							"no node would remain",
 						).Validate(err)
 				})
 
@@ -598,7 +598,7 @@ var _ = Describe("Rack revision webhook validation", func() {
 						WithMessageSubstrings(
 							testutil.WebhookErrorPrefix,
 							"rack revision change is not allowed",
-							"spec.size is 1",
+							"no node would remain",
 						).Validate(err)
 				})
 

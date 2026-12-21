@@ -665,7 +665,6 @@ type RevisionUpdate struct {
 	// revision change. A percentage is of the rack's target size, rounded up.
 	// When unset: ScaleDownFirst uses rollingUpdateBatchSize, so existing clusters keep their
 	// batch size; ScaleUpFirst uses 1.
-	// Allowed with any number of racks.
 	// +optional
 	BatchSize *intstr.IntOrString `json:"batchSize,omitempty"`
 
@@ -674,8 +673,9 @@ type RevisionUpdate struct {
 	// before new-revision pods are added, so the rack dips below its target size.
 	// ScaleUpFirst: one rack at a time; each step adds a batch of new-revision pods and, once
 	// they are ready, removes that many old-revision pods. The rack never goes below its
-	// target size. It needs spare CPU, memory, and volumes for the extra pods.
-	// None of the strategies checks the 256-node Aerospike cluster limit.
+	// target size. It needs spare CPU, memory, and volumes for the extra pods, and the
+	// cluster briefly runs spec.size plus the batch, which must stay within the 256-node
+	// Aerospike cluster limit.
 	// +optional
 	Strategy RevisionUpdateStrategy `json:"strategy,omitempty"`
 }
