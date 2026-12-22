@@ -8949,6 +8949,40 @@ spec:
                       type: object
                     nullable: true
                     type: array
+                  revisionUpdateStrategy:
+                    description: |-
+                      RevisionUpdateStrategy configures how a rack revision change replaces pods: its type and
+                      the number of pods per rack in each step.
+                    properties:
+                      batchSize:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        description: |-
+                          BatchSize is the number or percentage of pods per rack replaced in one step of a rack
+                          revision change. A percentage is of the rack's target size, rounded up.
+                          When unset: ScaleDownFirst uses rollingUpdateBatchSize, so existing clusters keep their
+                          batch size; ScaleUpFirst uses 1.
+                          With only AP namespaces it is allowed with any number of racks. With a strong-consistency
+                          namespace it follows the rules of rollingUpdateBatchSize: two or more racks, and every
+                          namespace rack-enabled and configured in more than one rack. Like rollingUpdateBatchSize,
+                          it cannot be set when forceBlockFromRoster leaves only one rack in the roster.
+                        x-kubernetes-int-or-string: true
+                      type:
+                        description: |-
+                          Type is how a rack revision change replaces pods.
+                          ScaleDownFirst (default): one rack at a time; a batch of old-revision pods is removed
+                          before new-revision pods are added, so the rack dips below its target size.
+                          ScaleUpFirst: one rack at a time; each step adds a batch of new-revision pods and, once
+                          they are ready, removes that many old-revision pods. The rack never goes below its
+                          target size. It needs spare CPU, memory, and volumes for the extra pods, and the
+                          cluster briefly runs spec.size plus the batch, which must stay within the 256-node
+                          Aerospike cluster limit.
+                        enum:
+                        - ScaleDownFirst
+                        - ScaleUpFirst
+                        type: string
+                    type: object
                   rollingUpdateBatchSize:
                     anyOf:
                     - type: integer
@@ -18880,6 +18914,40 @@ spec:
                       type: object
                     nullable: true
                     type: array
+                  revisionUpdateStrategy:
+                    description: |-
+                      RevisionUpdateStrategy configures how a rack revision change replaces pods: its type and
+                      the number of pods per rack in each step.
+                    properties:
+                      batchSize:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        description: |-
+                          BatchSize is the number or percentage of pods per rack replaced in one step of a rack
+                          revision change. A percentage is of the rack's target size, rounded up.
+                          When unset: ScaleDownFirst uses rollingUpdateBatchSize, so existing clusters keep their
+                          batch size; ScaleUpFirst uses 1.
+                          With only AP namespaces it is allowed with any number of racks. With a strong-consistency
+                          namespace it follows the rules of rollingUpdateBatchSize: two or more racks, and every
+                          namespace rack-enabled and configured in more than one rack. Like rollingUpdateBatchSize,
+                          it cannot be set when forceBlockFromRoster leaves only one rack in the roster.
+                        x-kubernetes-int-or-string: true
+                      type:
+                        description: |-
+                          Type is how a rack revision change replaces pods.
+                          ScaleDownFirst (default): one rack at a time; a batch of old-revision pods is removed
+                          before new-revision pods are added, so the rack dips below its target size.
+                          ScaleUpFirst: one rack at a time; each step adds a batch of new-revision pods and, once
+                          they are ready, removes that many old-revision pods. The rack never goes below its
+                          target size. It needs spare CPU, memory, and volumes for the extra pods, and the
+                          cluster briefly runs spec.size plus the batch, which must stay within the 256-node
+                          Aerospike cluster limit.
+                        enum:
+                        - ScaleDownFirst
+                        - ScaleUpFirst
+                        type: string
+                    type: object
                   rollingUpdateBatchSize:
                     anyOf:
                     - type: integer

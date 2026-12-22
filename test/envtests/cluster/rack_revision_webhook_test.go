@@ -288,6 +288,50 @@ var _ = Describe("Rack revision webhook validation", func() {
 				})
 			})
 		})
+
+		// revisionUpdateStrategy.batchSize: any number of racks in AP; the rack rules of
+		// rollingUpdateBatchSize once a namespace is strong-consistency.
+		Context("spec.rackConfig.revisionUpdateStrategy", func() {
+			DescribeTable("validates batchSize on CREATE",
+				func(c revisionUpdateCase) {
+					cName = uniqueNamespacedName("rackrev-update-create")
+					expectWebhookResult(envtests.K8sClient.Create(ctx, revisionUpdateCluster(cName, &c)), c.errSubs)
+				},
+				Entry("accepts ScaleDownFirst batchSize on a single rack", revisionUpdateCase{
+					revisionUpdateStrategy: &asdbv1.RevisionUpdateStrategy{BatchSize: ptr.To(intstr.FromInt32(2))},
+					size:                   4, racks: 1, rf: 3,
+				}),
+				Entry("rejects batchSize on a single rack with a strong-consistency namespace", revisionUpdateCase{
+					revisionUpdateStrategy: &asdbv1.RevisionUpdateStrategy{BatchSize: ptr.To(intstr.FromInt32(2))},
+					size:                   3, racks: 1, rf: 2, sc: true,
+					errSubs: []string{
+						"can not use spec.rackConfig.revisionUpdateStrategy.batchSize when number of racks is less than two",
+					},
+				}),
+				Entry("accepts batchSize on two racks with a strong-consistency namespace", revisionUpdateCase{
+					revisionUpdateStrategy: &asdbv1.RevisionUpdateStrategy{BatchSize: ptr.To(intstr.FromInt32(2))},
+					size:                   4, racks: 2, rf: 2, sc: true,
+				}),
+				Entry("rejects a negative batchSize", revisionUpdateCase{
+					revisionUpdateStrategy: &asdbv1.RevisionUpdateStrategy{BatchSize: ptr.To(intstr.FromInt32(-1))},
+					size:                   4, racks: 1, rf: 3,
+					errSubs: []string{"can not use negative spec.rackConfig.revisionUpdateStrategy.batchSize"},
+				}),
+				Entry("rejects a batchSize above 100 percent", revisionUpdateCase{
+					revisionUpdateStrategy: &asdbv1.RevisionUpdateStrategy{BatchSize: ptr.To(intstr.FromString("150%"))},
+					size:                   4, racks: 1, rf: 3,
+					errSubs: []string{"must not be greater than 100 percent"},
+				}),
+				// Unchanged: the ScaleDownFirst fallback still needs two or more racks.
+				Entry("rejects rollingUpdateBatchSize on a single rack", revisionUpdateCase{
+					rollingUpdateBatchSize: ptr.To(intstr.FromInt32(2)),
+					size:                   4, racks: 1, rf: 3,
+					errSubs: []string{
+						"can not use spec.rackConfig.rollingUpdateBatchSize when number of racks is less than two",
+					},
+				}),
+			)
+		})
 	})
 
 	// Test update validation for rack revision
@@ -543,7 +587,7 @@ var _ = Describe("Rack revision webhook validation", func() {
 						WithMessageSubstrings(
 							testutil.WebhookErrorPrefix,
 							"rack revision change is not allowed",
-							"spec.size is 1",
+							"no node would remain",
 						).Validate(err)
 				})
 
@@ -566,7 +610,7 @@ var _ = Describe("Rack revision webhook validation", func() {
 						WithMessageSubstrings(
 							testutil.WebhookErrorPrefix,
 							"rack revision change is not allowed",
-							"spec.size is 1",
+							"no node would remain",
 						).Validate(err)
 				})
 
@@ -984,5 +1028,101 @@ var _ = Describe("Rack revision webhook validation", func() {
 				})
 			})
 		})
+
+		Context("spec.rackConfig.revisionUpdateStrategy", func() {
+			DescribeTable("validates a revision bump on rack 1",
+				func(c revisionUpdateCase) {
+					cName = uniqueNamespacedName("rackrev-update-bump")
+					Expect(envtests.K8sClient.Create(ctx, revisionUpdateCluster(cName, &c))).To(Succeed())
+
+					current, err := testCluster.GetCluster(envtests.K8sClient, ctx, cName)
+					Expect(err).ToNot(HaveOccurred())
+
+					current.Spec.RackConfig.Racks[0].Revision = newRackRevision
+					expectWebhookResult(envtests.K8sClient.Update(ctx, current), c.errSubs)
+				},
+				Entry("rejects ScaleUpFirst when an SC namespace is at replication-factor 1", revisionUpdateCase{
+					revisionUpdateStrategy: &asdbv1.RevisionUpdateStrategy{Type: asdbv1.RevisionUpdateScaleUpFirst},
+					size:                   3, racks: 1, rf: 1, sc: true,
+					errSubs: []string{"rack revision change is not allowed", `namespace "test" has replication-factor 1`},
+				}),
+				Entry("allows an AP batch reaching replication-factor on a single rack", revisionUpdateCase{
+					revisionUpdateStrategy: &asdbv1.RevisionUpdateStrategy{BatchSize: ptr.To(intstr.FromInt32(2))},
+					size:                   4, racks: 1, rf: 2,
+				}),
+				Entry("allows an AP batch with ScaleUpFirst on a single rack", revisionUpdateCase{
+					revisionUpdateStrategy: &asdbv1.RevisionUpdateStrategy{
+						Type: asdbv1.RevisionUpdateScaleUpFirst, BatchSize: ptr.To(intstr.FromInt32(2)),
+					},
+					size: 4, racks: 1, rf: 2,
+				}),
+				Entry("allows an AP batch when the namespace is not rack-aware", revisionUpdateCase{
+					revisionUpdateStrategy: &asdbv1.RevisionUpdateStrategy{BatchSize: ptr.To(intstr.FromInt32(2))},
+					size:                   4, racks: 2, rf: 2, notRackAware: true,
+				}),
+				Entry("allows an AP batch with replication-factor 1", revisionUpdateCase{
+					revisionUpdateStrategy: &asdbv1.RevisionUpdateStrategy{BatchSize: ptr.To(intstr.FromInt32(2))},
+					size:                   4, racks: 2, rf: 1,
+				}),
+			)
+		})
 	})
 })
+
+// revisionUpdateCase is one cluster for the spec.rackConfig.revisionUpdateStrategy checks.
+// No errSubs means the webhook must accept it.
+type revisionUpdateCase struct {
+	revisionUpdateStrategy *asdbv1.RevisionUpdateStrategy
+	rollingUpdateBatchSize *intstr.IntOrString
+	errSubs                []string
+	rf                     int
+	racks                  int
+	size                   int32
+	sc                     bool
+	notRackAware           bool
+}
+
+// revisionUpdateCluster builds the case's cluster with every rack at revision v1. Its one
+// namespace, "test", is AP unless c.sc, and rack-aware unless c.notRackAware.
+func revisionUpdateCluster(cName types.NamespacedName, c *revisionUpdateCase) *asdbv1.AerospikeCluster {
+	var aeroCluster *asdbv1.AerospikeCluster
+	if c.sc {
+		aeroCluster = testCluster.CreateDummyAerospikeCluster(cName, c.size)
+		setNamespaceReplicationFactor(aeroCluster, c.rf)
+	} else {
+		aeroCluster = testCluster.CreateDummyAerospikeClusterWithRF(cName, c.size, c.rf)
+	}
+
+	racks := make([]asdbv1.Rack, c.racks)
+	for idx := range racks {
+		racks[idx] = asdbv1.Rack{ID: idx + 1, Revision: "v1"}
+	}
+
+	aeroCluster.Spec.RackConfig = asdbv1.RackConfig{
+		Racks:                  racks,
+		RevisionUpdateStrategy: c.revisionUpdateStrategy,
+		RollingUpdateBatchSize: c.rollingUpdateBatchSize,
+	}
+
+	if !c.notRackAware {
+		aeroCluster.Spec.RackConfig.Namespaces = []string{"test"}
+	}
+
+	return aeroCluster
+}
+
+// expectWebhookResult expects err to be nil when errSubs is empty, and otherwise a webhook
+// rejection containing every substring.
+func expectWebhookResult(err error, errSubs []string) {
+	GinkgoHelper()
+
+	if len(errSubs) == 0 {
+		Expect(err).ToNot(HaveOccurred())
+		return
+	}
+
+	Expect(err).To(HaveOccurred())
+	envtests.NewStatusErrorMatcher().
+		WithMessageSubstrings(append([]string{testutil.WebhookErrorPrefix}, errSubs...)...).
+		Validate(err)
+}

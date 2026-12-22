@@ -132,7 +132,7 @@ func TestValidateRackRevisionChange(t *testing.T) {
 			batch:        ptr.To(intstr.FromString("100%")),
 		},
 
-		// Size 1, AP and SC.
+		// No node left up, AP and SC.
 		{
 			name:         "rejects a bump on a single-node SC cluster",
 			oldSize:      1,
@@ -142,7 +142,7 @@ func TestValidateRackRevisionChange(t *testing.T) {
 			rf:           2,
 			sc:           true,
 			batch:        ptr.To(intstr.FromInt32(1)),
-			wantReject:   []string{"spec.size is 1"},
+			wantReject:   []string{"no node would remain"},
 		},
 		{
 			name:         "rejects a bump on a single-node AP cluster",
@@ -152,7 +152,7 @@ func TestValidateRackRevisionChange(t *testing.T) {
 			newRevisions: []string{"v2"},
 			rf:           2,
 			batch:        ptr.To(intstr.FromInt32(1)),
-			wantReject:   []string{"spec.size is 1"},
+			wantReject:   []string{"no node would remain"},
 		},
 		{
 			name:         "rejects a bump bundled with a scale-down to one node",
@@ -163,7 +163,7 @@ func TestValidateRackRevisionChange(t *testing.T) {
 			rf:           2,
 			sc:           true,
 			batch:        ptr.To(intstr.FromInt32(1)),
-			wantReject:   []string{"spec.size is 1"},
+			wantReject:   []string{"no node would remain"},
 		},
 
 		// RF 1: SC only.
@@ -249,7 +249,7 @@ func TestValidateRackRevisionChange(t *testing.T) {
 			rf:           2,
 			sc:           true,
 			batch:        ptr.To(intstr.FromString("100%")),
-			wantReject:   []string{"5 of 5 nodes", "leaving 0"},
+			wantReject:   []string{"5 of 5 nodes", "no node would remain"},
 		},
 
 		// Batch resolution.
@@ -624,6 +624,36 @@ func TestPodsLeavingFirstRack(t *testing.T) {
 	}
 }
 
+// TestPodsLeavingFirstRackUsesRevisionBatch checks that the webhook resolves the same
+// revision batch as the controller: revisionUpdateStrategy.batchSize wins over rollingUpdateBatchSize.
+func TestPodsLeavingFirstRackUsesRevisionBatch(t *testing.T) {
+	tests := []struct {
+		rolling, revision *intstr.IntOrString
+		name              string
+		want              int32
+	}{
+		{name: "rollingUpdateBatchSize when batchSize is unset", rolling: ptr.To(intstr.FromInt32(2)), want: 2},
+		{
+			name: "batchSize over rollingUpdateBatchSize", rolling: ptr.To(intstr.FromInt32(2)),
+			revision: ptr.To(intstr.FromInt32(3)), want: 3,
+		},
+		{name: "batchSize alone", revision: ptr.To(intstr.FromString("100%")), want: 3},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cluster := rackRevisionCluster(
+				9, []string{"v1", "v1", "v1"}, test.rolling, []interface{}{nsConfig("test", 2, true)},
+			)
+			cluster.Spec.RackConfig.RevisionUpdateStrategy = &asdbv1.RevisionUpdateStrategy{BatchSize: test.revision}
+
+			if got := podsLeavingFirstRack(cluster); got != test.want {
+				t.Errorf("got %d pods leaving, want %d", got, test.want)
+			}
+		})
+	}
+}
+
 // TestPodsLeavingFirstRackMatchesDistributeItems proves the closed form is equivalent
 // to indexing the topology DistributeItems builds, across the whole supported range.
 func TestPodsLeavingFirstRackMatchesDistributeItems(t *testing.T) {
@@ -648,7 +678,7 @@ func TestPodsLeavingFirstRackMatchesDistributeItems(t *testing.T) {
 				)
 
 				topology := asdbv1.DistributeItems(size, utils.Len32(cluster.Spec.RackConfig.Racks))
-				want := clampedBatch(batch, topology[0])
+				want := min(cluster.Spec.RackConfig.GetRevisionUpdateBatchCount(topology[0]), topology[0])
 
 				if got := podsLeavingFirstRack(cluster); got != want {
 					t.Fatalf(
@@ -759,5 +789,83 @@ func TestHasRackRevisionChange(t *testing.T) {
 				t.Errorf("got %v, want %v", got, test.want)
 			}
 		})
+	}
+}
+
+// TestValidateRackRevisionChangeByStrategy runs every case under both strategies. ScaleUpFirst
+// adds new pods before any old pod leaves, so it skips the size-1 and SC sizing rules. SC
+// replication-factor 1 is rejected under both: each old pod stays the only copy of some
+// partitions until it leaves. AP is blocked only when a ScaleDownFirst step would leave no
+// node up. The SC rack rules for batchSize are tested in TestValidateRevisionUpdateBatchSize.
+func TestValidateRackRevisionChangeByStrategy(t *testing.T) {
+	two := ptr.To(intstr.FromInt32(2))
+
+	tests := []struct {
+		batch            *intstr.IntOrString
+		name             string
+		scaleDownErr     string // empty: ScaleDownFirst allows it
+		scaleUpErr       string // empty: ScaleUpFirst allows it
+		revisions        []string
+		rackAware        []string
+		rf               int
+		size             int32
+		strongConsistent bool
+	}{
+		{
+			name: "size 1", size: 1, revisions: []string{"v1"}, rf: 1,
+			scaleDownErr: "no node would remain",
+		},
+		{
+			name: "SC replication-factor 1", size: 4, revisions: []string{"v1", "v1"}, rf: 1, strongConsistent: true,
+			scaleDownErr: "replication-factor 1", scaleUpErr: "replication-factor 1",
+		},
+		{
+			name: "SC batch leaves no roster majority", batch: two, size: 4, revisions: []string{"v1", "v1"},
+			rf: 2, strongConsistent: true, scaleDownErr: "not a majority",
+		},
+		{name: "AP, one rack, batch reaches replication-factor", batch: two, size: 4, revisions: []string{"v1"}, rf: 2},
+		{
+			name: "AP, one rack replaced in a single batch", batch: ptr.To(intstr.FromString("100%")), size: 4,
+			revisions: []string{"v1"}, rf: 2, scaleDownErr: "no node would remain",
+		},
+		{name: "AP, one rack, replication-factor 1", batch: two, size: 4, revisions: []string{"v1"}, rf: 1},
+		{name: "AP, two racks, namespace not rack-aware", batch: two, size: 4, revisions: []string{"v1", "v1"}, rf: 2},
+		{
+			name: "AP, two rack-aware racks with replication-factor 1", batch: two, size: 4,
+			revisions: []string{"v1", "v1"}, rackAware: []string{"test"}, rf: 1,
+		},
+	}
+
+	for _, tt := range tests {
+		for _, strategy := range []asdbv1.RevisionUpdateStrategyType{
+			asdbv1.RevisionUpdateScaleDownFirst, asdbv1.RevisionUpdateScaleUpFirst,
+		} {
+			t.Run(tt.name+"/"+string(strategy), func(t *testing.T) {
+				namespaces := []interface{}{nsConfig("test", tt.rf, tt.strongConsistent)}
+				changed := append([]string{"v2"}, tt.revisions[1:]...)
+				oldObj := rackRevisionCluster(tt.size, tt.revisions, nil, namespaces)
+				newObj := rackRevisionCluster(tt.size, changed, nil, namespaces)
+				newObj.Spec.RackConfig.Namespaces = tt.rackAware
+				newObj.Spec.RackConfig.RevisionUpdateStrategy = &asdbv1.RevisionUpdateStrategy{Type: strategy, BatchSize: tt.batch}
+
+				wantErr := tt.scaleDownErr
+				if strategy.IsScaleUpFirst() {
+					wantErr = tt.scaleUpErr
+				}
+
+				err := validateRackRevisionChange(oldObj, newObj)
+				if wantErr == "" {
+					if err != nil {
+						t.Fatalf("unexpected error: %v", err)
+					}
+
+					return
+				}
+
+				if err == nil || !strings.Contains(err.Error(), wantErr) {
+					t.Fatalf("got %v, want an error containing %q", err, wantErr)
+				}
+			})
+		}
 	}
 }

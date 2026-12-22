@@ -18,9 +18,12 @@ package v1
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/utils/ptr"
 
 	asdbv1 "github.com/aerospike/aerospike-kubernetes-operator/v4/api/v1"
 )
@@ -67,6 +70,73 @@ func TestValidateUpdateSkipsUnchangedSpecDuringDeletion(t *testing.T) {
 			_, err := (&AerospikeClusterCustomValidator{}).ValidateUpdate(context.TODO(), oldObj, newObj)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("ValidateUpdate() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestValidateRevisionUpdateBatchSize(t *testing.T) {
+	const singleRack = "can not use spec.rackConfig.revisionUpdateStrategy.batchSize when number of racks is less than two"
+
+	tests := []struct {
+		batch        *intstr.IntOrString
+		name         string
+		wantErr      string
+		racks        int
+		sc           bool
+		notRackAware bool
+	}{
+		{name: "unset is not checked"},
+		{name: "a pod count", batch: ptr.To(intstr.FromInt32(2))},
+		{name: "a percentage", batch: ptr.To(intstr.FromString("50%"))},
+		{
+			name: "a negative pod count", batch: ptr.To(intstr.FromInt32(-1)),
+			wantErr: "can not use negative spec.rackConfig.revisionUpdateStrategy.batchSize",
+		},
+		{
+			name: "above 100 percent", batch: ptr.To(intstr.FromString("150%")),
+			wantErr: "must not be greater than 100 percent",
+		},
+		{name: "AP on a single rack", batch: ptr.To(intstr.FromInt32(2)), racks: 1},
+		// In SC a batch that holds every roster replica of some partitions makes them
+		// unavailable, so the rack rules of rollingUpdateBatchSize apply.
+		{name: "SC on a single rack", batch: ptr.To(intstr.FromInt32(2)), racks: 1, sc: true, wantErr: singleRack},
+		{
+			name: "SC on a single rack at 100 percent", batch: ptr.To(intstr.FromString("100%")),
+			racks: 1, sc: true, wantErr: singleRack,
+		},
+		{name: "SC on two racks", batch: ptr.To(intstr.FromInt32(2)), racks: 2, sc: true},
+		{
+			name: "SC namespace that is not rack-enabled", batch: ptr.To(intstr.FromInt32(2)),
+			racks: 2, sc: true, notRackAware: true, wantErr: "non-rack enabled namespace",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			revisions := make([]string, test.racks)
+			for idx := range revisions {
+				revisions[idx] = "v1"
+			}
+
+			cluster := rackRevisionCluster(4, revisions, nil, []interface{}{nsConfig("test", 2, test.sc)})
+			if !test.notRackAware {
+				cluster.Spec.RackConfig.Namespaces = []string{"test"}
+			}
+
+			cluster.Spec.RackConfig.RevisionUpdateStrategy = &asdbv1.RevisionUpdateStrategy{BatchSize: test.batch}
+
+			err := validateRevisionUpdateBatchSize(cluster)
+			if test.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+
+				return
+			}
+
+			if err == nil || !strings.Contains(err.Error(), test.wantErr) {
+				t.Fatalf("got %v, want an error containing %q", err, test.wantErr)
 			}
 		})
 	}
