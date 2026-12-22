@@ -2883,6 +2883,8 @@ var _ = Describe("AerospikeCluster validation", func() {
 				// Federal 8.2.0 does not accept enforce-fips, so going back must remove it.
 				Entry("enterprise UBI with enforce-fips to federal, enforce-fips removed",
 					ubiImage, true, federalImage, false),
+				Entry("enterprise UBI, enforce-fips turned on", ubiImage, false, ubiImage, true),
+				Entry("enterprise UBI, enforce-fips turned off", ubiImage, true, ubiImage, false),
 			)
 
 			DescribeTable("rejects on update",
@@ -2911,15 +2913,6 @@ var _ = Describe("AerospikeCluster validation", func() {
 					"Additional property enforce-fips is not allowed"),
 				Entry("federal, enforce-fips turned on", federalImage, false, federalImage, true,
 					"Additional property enforce-fips is not allowed"),
-				// enforce-fips is immutable on an enterprise cluster.
-				Entry("enterprise UBI, enforce-fips turned on", ubiImage, false, ubiImage, true,
-					"service.enforce-fips cannot be updated"),
-				Entry("enterprise UBI, enforce-fips turned off", ubiImage, true, ubiImage, false,
-					"service.enforce-fips cannot be updated"),
-				// The word federal in the registry name does not make it a federal image.
-				Entry("enterprise UBI from a registry named federal, enforce-fips turned off",
-					"registry.federal.example.gov/"+ubiImage, true, "registry.federal.example.gov/"+ubiImage, false,
-					"service.enforce-fips cannot be updated"),
 			)
 		})
 

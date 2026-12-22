@@ -37,8 +37,7 @@ func TestParseAllowUnvalidatedVersions(t *testing.T) {
 	}
 }
 
-// TestIsUBIImage checks that only the last part of the repository name decides UBI.
-// The tag, the registry and the other path parts must not count.
+// TestIsUBIImage checks that "enterprise-ubi" anywhere in the image, in any case, decides UBI.
 func TestIsUBIImage(t *testing.T) {
 	tests := []struct {
 		image string
@@ -46,14 +45,13 @@ func TestIsUBIImage(t *testing.T) {
 	}{
 		{image: "aerospike/aerospike-server-enterprise-ubi:8.2.1.0", want: true},
 		{image: "aerospike-server-enterprise-ubi:8.2.1.0", want: true},
-		{image: "registry.corp.com/mirror/aerospike-server-enterprise-ubi:8.2.1.0", want: true},
-		{image: "registry.corp.com:5000/aerospike-server-enterprise-ubi:8.2.1.0", want: true},
+		{image: "registry.corp.com:5000/mirror/aerospike-server-enterprise-ubi:8.2.1.0", want: true},
 		{image: "aerospike/aerospike-server-enterprise-ubi@sha256:0123abcd", want: true},
 		{image: "aerospike/aerospike-server-enterprise-UBI:8.2.1.0", want: true},
+		{image: "registry.corp.com/enterprise-ubi/aerospike-server:8.2.1.0", want: true},
 		{image: "aerospike/aerospike-server-enterprise:8.2.1.0", want: false},
 		{image: "aerospike/aerospike-server-enterprise:8.2.1.0-ubi", want: false},
 		{image: "ubi/aerospike-server-enterprise:8.2.1.0", want: false},
-		{image: "aerospike/aerospike-server-enterprise-ubi9:8.2.1.0", want: false},
 		{image: "aerospike/aerospike-server-federal:8.2.1.0", want: false},
 		{image: "aerospike/aerospike-server-federal-ubi:8.2.1.0", want: false},
 		{image: "", want: false},
@@ -68,7 +66,8 @@ func TestIsUBIImage(t *testing.T) {
 	}
 }
 
-// TestIsFederal checks that only the last part of the repository name decides federal.
+// TestIsFederal checks that "federal" anywhere in the image, in any case, decides federal.
+// The registry, path and tag count too, as on master.
 func TestIsFederal(t *testing.T) {
 	tests := []struct {
 		image string
@@ -79,9 +78,10 @@ func TestIsFederal(t *testing.T) {
 		{image: "registry.corp.com:5000/mirror/aerospike-server-federal:8.2.1.0", want: true},
 		{image: "aerospike/aerospike-server-federal@sha256:0123abcd", want: true},
 		{image: "aerospike/aerospike-server-Federal:8.2.1.0", want: true},
-		{image: "registry.federal.example.gov/aerospike/aerospike-server-enterprise-ubi:8.2.1.0", want: false},
-		{image: "registry.corp.com/federal/aerospike-server-enterprise:8.2.1.0", want: false},
-		{image: "aerospike/aerospike-server-enterprise:8.2.1.0-federal", want: false},
+		{image: "registry.federal.example.gov/aerospike/aerospike-server-enterprise-ubi:8.2.1.0", want: true},
+		{image: "registry.corp.com/federal/aerospike-server:8.2.0.0", want: true},
+		{image: "aerospike/aerospike-server-enterprise:8.2.1.0-federal", want: true},
+		{image: "aerospike/aerospike-server-enterprise:8.2.1.0", want: false},
 		{image: "", want: false},
 	}
 
@@ -94,7 +94,8 @@ func TestIsFederal(t *testing.T) {
 	}
 }
 
-// TestIsEnterprise checks that only the last part of the repository name decides enterprise.
+// TestIsEnterprise checks that "enterprise" anywhere in the image, in any case, decides enterprise.
+// The registry, path and tag count too, as on master.
 func TestIsEnterprise(t *testing.T) {
 	tests := []struct {
 		image string
@@ -102,9 +103,11 @@ func TestIsEnterprise(t *testing.T) {
 	}{
 		{image: "aerospike/aerospike-server-enterprise:8.2.1.0", want: true},
 		{image: "aerospike/aerospike-server-enterprise-ubi:8.2.1.0", want: true},
+		{image: "aerospike/aerospike-server-Enterprise:8.2.1.0", want: true},
 		{image: "registry.federal.example.gov/aerospike/aerospike-server-enterprise-ubi:8.2.1.0", want: true},
-		{image: "enterprise.corp.com/aerospike/aerospike-server-federal:8.2.1.0", want: false},
-		{image: "registry.corp.com/enterprise/aerospike-server-federal:8.2.1.0", want: false},
+		{image: "enterprise.corp.com/aerospike/aerospike-server-federal:8.2.1.0", want: true},
+		{image: "aerospike/aerospike-server:8.2.1.0-enterprise", want: true},
+		{image: "aerospike/aerospike-server-federal:8.2.1.0", want: false},
 		{image: "aerospike/aerospike-server:8.2.1.0", want: false},
 	}
 

@@ -120,7 +120,7 @@ const (
 	// Defaults.
 	DefaultWorkDirectory = "/opt/aerospike"
 
-	// UBIRepoSuffix ends the repository name of UBI enterprise images, e.g. aerospike-server-enterprise-ubi.
+	// UBIRepoSuffix marks UBI enterprise images, e.g. aerospike/aerospike-server-enterprise-ubi:8.2.1.0.
 	UBIRepoSuffix = "enterprise-ubi"
 )
 
@@ -896,31 +896,19 @@ func IsPathParentOrSame(dir1, dir2 string) bool {
 	return false
 }
 
-// GetImageRepoName returns the last part of the repository name in lower case.
-// For example, it returns aerospike-server-federal for registry.corp.com/aerospike/aerospike-server-federal:8.2.1.0.
-// The edition checks use it, so a word in the registry, path or tag can't match.
-func GetImageRepoName(image string) string {
-	_, name, _ := ParseDockerImageTag(image)
-
-	// Drop a digest, e.g. repo@sha256:...
-	name, _, _ = strings.Cut(name, "@")
-
-	return strings.ToLower(name[strings.LastIndex(name, "/")+1:])
-}
-
 // IsFederal indicates if the image is a federal image.
 func IsFederal(image string) bool {
-	return strings.Contains(GetImageRepoName(image), "federal")
+	return strings.Contains(strings.ToLower(image), "federal")
 }
 
 // IsEnterprise indicates if the image is an enterprise image, including UBI.
 func IsEnterprise(image string) bool {
-	return strings.Contains(GetImageRepoName(image), "enterprise")
+	return strings.Contains(strings.ToLower(image), "enterprise")
 }
 
 // IsUBIImage indicates if the image is a UBI enterprise image, e.g. aerospike/aerospike-server-enterprise-ubi:8.2.1.0.
 func IsUBIImage(image string) bool {
-	return strings.HasSuffix(GetImageRepoName(image), UBIRepoSuffix)
+	return strings.Contains(strings.ToLower(image), UBIRepoSuffix)
 }
 
 // IsFIPSEnforced indicates if service.enforce-fips is true in the rack configs.

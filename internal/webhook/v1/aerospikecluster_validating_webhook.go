@@ -254,10 +254,6 @@ func (acv *AerospikeClusterCustomValidator) ValidateUpdate(_ context.Context,
 		return warnings, err
 	}
 
-	if err := validateEnforceFIPSUpdate(&oldObject.Spec, &aerospikeCluster.Spec); err != nil {
-		return warnings, err
-	}
-
 	if err := validateVersionChange(oldObject, aerospikeCluster); err != nil {
 		return warnings, err
 	}
@@ -693,7 +689,7 @@ func validateImageUpdate(oldSpec, newSpec *asdbv1.AerospikeClusterSpec) error {
 func validateFederalToEnterpriseUpdate(newSpec *asdbv1.AerospikeClusterSpec) error {
 	if !asdbv1.IsUBIImage(newSpec.Image) {
 		return fmt.Errorf(
-			"federal to enterprise edition upgrade requires a UBI image (repository name ending in %q)",
+			"federal to enterprise edition upgrade requires a UBI image (image name containing %q)",
 			asdbv1.UBIRepoSuffix,
 		)
 	}
@@ -718,25 +714,9 @@ func validateEnforceFIPS(spec *asdbv1.AerospikeClusterSpec) error {
 
 	if asdbv1.IsFIPSEnforced(spec) {
 		return fmt.Errorf(
-			"service.%s can be true only with a UBI enterprise image (repository name ending in %q)",
+			"service.%s can be true only with a UBI enterprise image (image name containing %q)",
 			asdbv1.ConfKeyEnforceFIPS, asdbv1.UBIRepoSuffix,
 		)
-	}
-
-	return nil
-}
-
-// validateEnforceFIPSUpdate blocks changes to service.enforce-fips.
-// Federal images ignore enforce-fips, so changes are allowed when the old or new image is federal.
-// The federal to enterprise upgrade needs this, since it sets enforce-fips to true.
-// The rollback to federal needs it too, since federal before 8.2.1 does not accept enforce-fips.
-func validateEnforceFIPSUpdate(oldSpec, newSpec *asdbv1.AerospikeClusterSpec) error {
-	if asdbv1.IsFederal(oldSpec.Image) || asdbv1.IsFederal(newSpec.Image) {
-		return nil
-	}
-
-	if asdbv1.IsFIPSEnforced(oldSpec) != asdbv1.IsFIPSEnforced(newSpec) {
-		return fmt.Errorf("service.%s cannot be updated", asdbv1.ConfKeyEnforceFIPS)
 	}
 
 	return nil

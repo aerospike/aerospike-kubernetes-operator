@@ -1507,18 +1507,13 @@ var _ = Describe("AerospikeCluster access control validation (envtests)", func()
 					Validate(err)
 			})
 
-			It("fails when enforce-fips is added with users switched to PKIOnly in the same update", func() {
+			It("allows enforce-fips to be added with users switched to PKIOnly in the same update", func() {
 				current := createInternalAdminCluster()
 
 				current.Spec.AerospikeAccessControl.Users[0].AuthMode = asdbv1.AerospikeAuthModePKIOnly
 				current.Spec.AerospikeAccessControl.Users[0].SecretName = ""
 				setEnforceFIPS(current)
-				err := envtests.K8sClient.Update(ctx, current)
-				Expect(err).To(HaveOccurred())
-
-				envtests.NewStatusErrorMatcher().
-					WithMessageSubstrings(testutil.WebhookErrorPrefix, "service.enforce-fips cannot be updated").
-					Validate(err)
+				Expect(envtests.K8sClient.Update(ctx, current)).To(Succeed())
 			})
 		})
 
