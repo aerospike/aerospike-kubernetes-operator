@@ -2033,10 +2033,6 @@ func validateAerospikeConfig(
 		return nil, err
 	}
 
-	if err := validateTLS13Version(version, configSpec.Value); err != nil {
-		return nil, err
-	}
-
 	// It validates the aerospikeConfig schema, unless the version runs without one, and
 	// generic aerospikeConfig fields
 	if schema.Skip {
@@ -2049,7 +2045,7 @@ func validateAerospikeConfig(
 		return nil, err
 	}
 
-	if err := validateNetworkConfig(configSpec.Value, clientCert); err != nil {
+	if err := validateNetworkConfig(version, configSpec.Value, clientCert); err != nil {
 		return nil, err
 	}
 
@@ -2064,9 +2060,13 @@ func validateAerospikeConfig(
 	return cgroupMemTrackingWarning(version, configSpec.Value), nil
 }
 
-func validateNetworkConfig(config map[string]interface{},
+func validateNetworkConfig(version string, config map[string]interface{},
 	operatorClientCert *asdbv1.AerospikeOperatorClientCertSpec,
 ) error {
+	if err := validateTLS13Version(version, config); err != nil {
+		return err
+	}
+
 	// network conf
 	networkConf := config["network"].(map[string]interface{})
 	serviceConf := networkConf[asdbv1.ConfKeyNetworkService]
@@ -2904,12 +2904,6 @@ func validateNetworkPolicy(cluster *asdbv1.AerospikeCluster) error {
 func validateNLBNetworkPolicy(cluster *asdbv1.AerospikeCluster) error {
 	networkPolicy := &cluster.Spec.AerospikeNetworkPolicy
 	advertiseIPv6 := asdbv1.IsAdvertiseIPv6Enabled(cluster)
-
-	// networkLoadBalancer distinguishes pods by their per-pod NodePort. With host networking the
-	// server also listens directly on the node's service port, so reject the combination.
-	if networkPolicy.UsesNetworkLoadBalancer() && cluster.Spec.PodSpec.HostNetwork {
-		return fmt.Errorf("host networking cannot be enabled with 'networkLoadBalancer' network type")
-	}
 
 	if networkPolicy.AlternateAccessType == asdbv1.AerospikeNetworkTypeNetworkLoadBalancer {
 		if networkPolicy.LoadBalancerAlternateAccessAddress == "" {

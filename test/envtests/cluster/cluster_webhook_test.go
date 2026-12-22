@@ -2563,28 +2563,6 @@ var _ = Describe("AerospikeCluster validation", func() {
 						Validate(err)
 				})
 
-				DescribeTable("rejects networkLoadBalancer with host networking",
-					func(set func(*asdbv1.AerospikeNetworkPolicy)) {
-						aeroCluster := testCluster.CreateDummyAerospikeCluster(clusterNamespacedName, 2)
-						aeroCluster.Spec.PodSpec.HostNetwork = true
-						set(&aeroCluster.Spec.AerospikeNetworkPolicy)
-
-						err := envtests.K8sClient.Create(ctx, aeroCluster)
-						Expect(err).To(HaveOccurred())
-						envtests.NewStatusErrorMatcher().
-							WithMessageSubstrings(testutil.WebhookErrorPrefix, "host networking", "networkLoadBalancer").
-							Validate(err)
-					},
-					Entry("alternateAccess", func(policy *asdbv1.AerospikeNetworkPolicy) {
-						policy.AlternateAccessType = asdbv1.AerospikeNetworkTypeNetworkLoadBalancer
-						policy.LoadBalancerAlternateAccessAddress = "aerospike-nlb.example.com"
-					}),
-					Entry("tlsAlternateAccess", func(policy *asdbv1.AerospikeNetworkPolicy) {
-						policy.TLSAlternateAccessType = asdbv1.AerospikeNetworkTypeNetworkLoadBalancer
-						policy.LoadBalancerTLSAlternateAccessAddress = "aerospike-nlb-tls.example.com"
-					}),
-				)
-
 				DescribeTable("rejects a load balancer address that is not an IP or FQDN",
 					func(address, field string) {
 						aeroCluster := testCluster.CreateDummyAerospikeCluster(clusterNamespacedName, 2)
@@ -2721,6 +2699,43 @@ var _ = Describe("AerospikeCluster validation", func() {
 					Expect(fetched.Spec.AerospikeNetworkPolicy.LoadBalancerTLSAlternateAccessAddress).To(
 						Equal("aerospike-nlb-tls.example.com"))
 				})
+
+				DescribeTable("accepts networkLoadBalancer with host networking",
+					func(tlsNLB bool) {
+						aeroCluster := testCluster.CreateDummyAerospikeCluster(clusterNamespacedName, 2)
+						if tlsNLB {
+							// tlsAlternateAccess: networkLoadBalancer needs a TLS service port.
+							aeroCluster = testCluster.CreateBasicTLSCluster(clusterNamespacedName, 2)
+						}
+
+						aeroCluster.Spec.PodSpec.HostNetwork = true
+						aeroCluster.Spec.PodSpec.MultiPodPerHost = ptr.To(false)
+
+						policy := &aeroCluster.Spec.AerospikeNetworkPolicy
+						policy.AlternateAccessType = asdbv1.AerospikeNetworkTypeNetworkLoadBalancer
+						policy.LoadBalancerAlternateAccessAddress = "aerospike-nlb.example.com"
+
+						if tlsNLB {
+							policy.TLSAlternateAccessType = asdbv1.AerospikeNetworkTypeNetworkLoadBalancer
+							policy.LoadBalancerTLSAlternateAccessAddress = "aerospike-nlb-tls.example.com"
+						}
+
+						Expect(envtests.K8sClient.Create(ctx, aeroCluster)).To(Succeed())
+
+						fetched, err := testCluster.GetCluster(envtests.K8sClient, ctx, clusterNamespacedName)
+						Expect(err).ToNot(HaveOccurred())
+						Expect(fetched.Spec.PodSpec.HostNetwork).To(BeTrue())
+						Expect(fetched.Spec.AerospikeNetworkPolicy.AlternateAccessType).To(
+							Equal(asdbv1.AerospikeNetworkTypeNetworkLoadBalancer))
+
+						if tlsNLB {
+							Expect(fetched.Spec.AerospikeNetworkPolicy.TLSAlternateAccessType).To(
+								Equal(asdbv1.AerospikeNetworkTypeNetworkLoadBalancer))
+						}
+					},
+					Entry("alternateAccess", false),
+					Entry("alternateAccess and tlsAlternateAccess", true),
+				)
 
 				DescribeTable("accepts an IPv4 address, an FQDN, or, with advertise-ipv6, an IPv6 address",
 					func(alternate, tls string, tlsNLB, advertiseIPv6 bool) {
