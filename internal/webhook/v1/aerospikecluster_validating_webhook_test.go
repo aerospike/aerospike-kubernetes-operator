@@ -227,6 +227,112 @@ func TestValidateImageUpdateFromFederal(t *testing.T) {
 	}
 }
 
+// TestValidateEnforceFIPSAndPKIOnlyUpdate checks that enforce-fips cannot be turned on
+// in the same update that changes users from Internal to PKIOnly,
+// or while pods still run with tls-authenticate-client 'false'.
+func TestValidateEnforceFIPSAndPKIOnlyUpdate(t *testing.T) {
+	const (
+		pkiOnly  = asdbv1.AerospikeAuthModePKIOnly
+		internal = asdbv1.AerospikeAuthModeInternal
+	)
+
+	users := func(admin, app asdbv1.AerospikeAuthMode) []asdbv1.AerospikeUserSpec {
+		return []asdbv1.AerospikeUserSpec{{Name: "admin", AuthMode: admin}, {Name: "app", AuthMode: app}}
+	}
+
+	spec := func(enforce bool, users []asdbv1.AerospikeUserSpec) *asdbv1.AerospikeClusterSpec {
+		return &asdbv1.AerospikeClusterSpec{
+			AerospikeConfig: &asdbv1.AerospikeConfigSpec{Value: map[string]interface{}{
+				asdbv1.ConfKeyService: map[string]interface{}{asdbv1.ConfKeyEnforceFIPS: enforce},
+			}},
+			AerospikeAccessControl: &asdbv1.AerospikeAccessControlSpec{Users: users},
+		}
+	}
+
+	withoutAccessControl := spec(false, nil)
+	withoutAccessControl.AerospikeAccessControl = nil
+
+	statusConfig := func(clientAuth interface{}) *asdbv1.AerospikeConfigSpec {
+		return &asdbv1.AerospikeConfigSpec{Value: map[string]interface{}{
+			asdbv1.ConfKeyNetwork: map[string]interface{}{
+				asdbv1.ConfKeyNetworkService: map[string]interface{}{"tls-authenticate-client": clientAuth},
+			},
+		}}
+	}
+
+	tests := []struct {
+		oldSpec      *asdbv1.AerospikeClusterSpec
+		newSpec      *asdbv1.AerospikeClusterSpec
+		statusConfig *asdbv1.AerospikeConfigSpec
+		name         string
+		wantErr      bool
+	}{
+		{
+			name:    "pods still run with tls-authenticate-client false",
+			oldSpec: spec(false, users(pkiOnly, pkiOnly)), newSpec: spec(true, users(pkiOnly, pkiOnly)),
+			statusConfig: statusConfig("false"), wantErr: true,
+		},
+		{
+			name:    "pods run with tls-authenticate-client any",
+			oldSpec: spec(false, users(pkiOnly, pkiOnly)), newSpec: spec(true, users(pkiOnly, pkiOnly)),
+			statusConfig: statusConfig("any"),
+		},
+		{
+			name:    "pods run with a list of client names",
+			oldSpec: spec(false, users(pkiOnly, pkiOnly)), newSpec: spec(true, users(pkiOnly, pkiOnly)),
+			statusConfig: statusConfig([]interface{}{"admin"}),
+		},
+		{
+			name:    "no PKIOnly users",
+			oldSpec: withoutAccessControl, newSpec: spec(true, nil), statusConfig: statusConfig("false"),
+		},
+		{
+			name:    "all users changed to PKIOnly",
+			oldSpec: spec(false, users(internal, internal)), newSpec: spec(true, users(pkiOnly, pkiOnly)), wantErr: true,
+		},
+		{
+			name:    "users without authMode changed to PKIOnly",
+			oldSpec: spec(false, users("", "")), newSpec: spec(true, users(pkiOnly, pkiOnly)), wantErr: true,
+		},
+		{
+			name:    "one user changed to PKIOnly",
+			oldSpec: spec(false, users(pkiOnly, internal)), newSpec: spec(true, users(pkiOnly, pkiOnly)), wantErr: true,
+		},
+		{
+			name:    "users already PKIOnly",
+			oldSpec: spec(false, users(pkiOnly, pkiOnly)), newSpec: spec(true, users(pkiOnly, pkiOnly)),
+		},
+		{
+			name:    "new PKIOnly user added",
+			oldSpec: spec(false, users(pkiOnly, pkiOnly)[:1]), newSpec: spec(true, users(pkiOnly, pkiOnly)),
+		},
+		{
+			name:    "users changed to PKIOnly without enforce-fips",
+			oldSpec: spec(false, users(internal, internal)), newSpec: spec(false, users(pkiOnly, pkiOnly)),
+		},
+		{
+			name:    "enforce-fips already true",
+			oldSpec: spec(true, users(internal, internal)), newSpec: spec(true, users(pkiOnly, pkiOnly)),
+		},
+		{
+			name:    "no access control in the old spec",
+			oldSpec: withoutAccessControl, newSpec: spec(true, users(pkiOnly, pkiOnly)),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			status := &asdbv1.AerospikeClusterStatus{}
+			status.AerospikeConfig = tc.statusConfig
+
+			err := validateEnforceFIPSAndPKIOnlyUpdate(tc.oldSpec, tc.newSpec, status)
+			if (err != nil) != tc.wantErr {
+				t.Errorf("validateEnforceFIPSAndPKIOnlyUpdate() error = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 // TestValidatePKIAuthSupportForUBI checks that a UBI image gets the same
 // minimum version for PKIOnly users as other enterprise images.
 func TestValidatePKIAuthSupportForUBI(t *testing.T) {

@@ -76,11 +76,11 @@ func TestGetClientPolicyAuth(t *testing.T) {
 			wantAuthMode: as.AuthModePKI,
 		},
 		{
-			// No access control means no login, so the client must not ask for one.
+			// Security is disabled, so the server ignores the login.
 			name:         "enforce-fips without access control",
 			image:        ubiImage,
 			enforceFIPS:  true,
-			wantAuthMode: as.AuthModeInternal,
+			wantAuthMode: as.AuthModePKI,
 		},
 		{
 			name:          "enterprise cluster with an Internal admin in status",

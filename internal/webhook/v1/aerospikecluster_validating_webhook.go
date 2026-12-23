@@ -287,6 +287,12 @@ func (acv *AerospikeClusterCustomValidator) ValidateUpdate(_ context.Context,
 		return warnings, err
 	}
 
+	if err := validateEnforceFIPSAndPKIOnlyUpdate(
+		&oldObject.Spec, &aerospikeCluster.Spec, &aerospikeCluster.Status,
+	); err != nil {
+		return warnings, err
+	}
+
 	// Validate AerospikeConfig update
 	if err := validateAerospikeConfigUpdate(
 		aslog, aerospikeCluster.Spec.AerospikeConfig, oldObject.Spec.AerospikeConfig,
@@ -3489,6 +3495,45 @@ func validateTLSAndPKIOnlyUpdate(oldSpec, newSpec *asdbv1.AerospikeClusterSpec,
 		if newTLSName != "" && statusTLSName == "" {
 			return fmt.Errorf("cannot enable PKIOnly authMode while TLS rollout is in progress; " +
 				"wait for TLS to be fully deployed first")
+		}
+	}
+
+	return nil
+}
+
+// validateEnforceFIPSAndPKIOnlyUpdate blocks turning on enforce-fips and changing users to PKIOnly in a single update.
+// It also blocks turning on enforce-fips while pods still run with tls-authenticate-client 'false'.
+// With enforce-fips true, the operator logs in to all pods with its client certificate.
+func validateEnforceFIPSAndPKIOnlyUpdate(oldSpec, newSpec *asdbv1.AerospikeClusterSpec,
+	status *asdbv1.AerospikeClusterStatus) error {
+	if asdbv1.IsFIPSEnforced(oldSpec) || !asdbv1.IsFIPSEnforced(newSpec) {
+		return nil
+	}
+
+	newUsers := asdbv1.GetUsersFromSpec(newSpec)
+
+	for name, oldUser := range asdbv1.GetUsersFromSpec(oldSpec) {
+		if asdbv1.IsAuthModeInternal(oldUser.AuthMode) &&
+			newUsers[name].AuthMode == asdbv1.AerospikeAuthModePKIOnly {
+			return fmt.Errorf(
+				"cannot set service.%s to true and change users to PKIOnly authMode in a single update; "+
+					"first change all users to PKIOnly and wait for the rollout to complete, then set service.%s to true",
+				asdbv1.ConfKeyEnforceFIPS, asdbv1.ConfKeyEnforceFIPS,
+			)
+		}
+	}
+
+	// Status keeps the old config until the rollout completes.
+	// Pods with tls-authenticate-client 'false' reject the operator's client certificate login.
+	if hasPKIOnlyUser(newSpec) && status.AerospikeConfig != nil {
+		networkConf, _ := status.AerospikeConfig.Value[asdbv1.ConfKeyNetwork].(map[string]interface{})
+		serviceConf, _ := networkConf[asdbv1.ConfKeyNetworkService].(map[string]interface{})
+
+		if serviceConf["tls-authenticate-client"] == "false" {
+			return fmt.Errorf(
+				"cannot set service.%s to true while pods still run with tls-authenticate-client 'false'; "+
+					"wait for the rollout to complete first", asdbv1.ConfKeyEnforceFIPS,
+			)
 		}
 	}
 

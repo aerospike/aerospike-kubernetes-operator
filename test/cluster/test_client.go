@@ -253,10 +253,7 @@ func getClientPolicy(
 
 	adminUser := asdbv1.GetAdminUserFromSpec(statusToSpec)
 
-	pkiOnly := asdbv1.IsFederal(aeroCluster.Spec.Image) ||
-		(aeroCluster.Spec.AerospikeAccessControl != nil && asdbv1.IsFIPSEnforced(&aeroCluster.Spec))
-
-	if pkiOnly {
+	if asdbv1.IsFederal(aeroCluster.Spec.Image) || asdbv1.IsFIPSEnforced(&aeroCluster.Spec) {
 		policy.AuthMode = as.AuthModePKI
 	} else if adminUser != nil {
 		policy.AuthMode = asdbv1.GetClientAuthMode(adminUser.AuthMode)

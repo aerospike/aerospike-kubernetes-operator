@@ -176,8 +176,9 @@ func (r *SingleClusterReconciler) getClientPolicy(ctx context.Context) *as.Clien
 	policy.User = user
 	policy.Password = pass
 
-	// If federal image, or enforce-fips with access control, use PKI auth mode.
+	// If federal image or enforce-fips is set, use PKI auth mode.
 	// Both reject password logins, even for the first login on a new cluster.
+	// If security is disabled, the server ignores the login, so PKI auth mode is safe there too.
 	// Else if admin user is present in status, use its auth mode.
 	// Use status, not spec, because the login must match what the server has now.
 	// The spec can hold an admin change that the operator has not applied yet.
@@ -185,10 +186,7 @@ func (r *SingleClusterReconciler) getClientPolicy(ctx context.Context) *as.Clien
 	// since the server starts with the default admin password.
 	adminUser := asdbv1.GetAdminUserFromSpec(statusToSpec)
 
-	pkiOnly := asdbv1.IsFederal(r.aeroCluster.Spec.Image) ||
-		(r.aeroCluster.Spec.AerospikeAccessControl != nil && asdbv1.IsFIPSEnforced(&r.aeroCluster.Spec))
-
-	if pkiOnly {
+	if asdbv1.IsFederal(r.aeroCluster.Spec.Image) || asdbv1.IsFIPSEnforced(&r.aeroCluster.Spec) {
 		policy.AuthMode = as.AuthModePKI
 	} else if adminUser != nil {
 		policy.AuthMode = asdbv1.GetClientAuthMode(adminUser.AuthMode)

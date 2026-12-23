@@ -1472,13 +1472,26 @@ var _ = Describe("AerospikeCluster access control validation (envtests)", func()
 		})
 
 		Context("spec.aerospikeConfig.service.enforce-fips", func() {
-			// createInternalAdminCluster deploys a UBI cluster whose admin uses Internal auth.
+			const singleUpdateErr = "cannot set service.enforce-fips to true and change users to PKIOnly authMode " +
+				"in a single update"
+
+			setEnforceFIPS := func(aeroCluster *asdbv1.AerospikeCluster) {
+				serviceConf := aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyService].(map[string]interface{})
+				serviceConf[asdbv1.ConfKeyEnforceFIPS] = true
+			}
+
+			setAdminPKIOnly := func(aeroCluster *asdbv1.AerospikeCluster) {
+				aeroCluster.Spec.AerospikeAccessControl.Users[0].AuthMode = asdbv1.AerospikeAuthModePKIOnly
+				aeroCluster.Spec.AerospikeAccessControl.Users[0].SecretName = ""
+			}
+
+			// createInternalAdminCluster deploys a cluster whose admin uses Internal auth.
 			// It has operatorClientCert, so its users can move to PKIOnly later.
-			createInternalAdminCluster := func() *asdbv1.AerospikeCluster {
+			createInternalAdminCluster := func(image string) *asdbv1.AerospikeCluster {
 				GinkgoHelper()
 
 				aeroCluster := testCluster.CreatePKIAuthEnabledCluster(clusterNamespacedName, 2)
-				aeroCluster.Spec.Image = fipsTestImage
+				aeroCluster.Spec.Image = image
 				aeroCluster.Spec.AerospikeAccessControl.Users[0].AuthMode = asdbv1.AerospikeAuthModeInternal
 				aeroCluster.Spec.AerospikeAccessControl.Users[0].SecretName = test.AuthSecretName
 				Expect(envtests.K8sClient.Create(ctx, aeroCluster)).To(Succeed())
@@ -1489,29 +1502,77 @@ var _ = Describe("AerospikeCluster access control validation (envtests)", func()
 				return current
 			}
 
-			setEnforceFIPS := func(aeroCluster *asdbv1.AerospikeCluster) {
-				serviceConf := aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyService].(map[string]interface{})
-				serviceConf[asdbv1.ConfKeyEnforceFIPS] = true
-			}
+			expectUpdateError := func(aeroCluster *asdbv1.AerospikeCluster, msg string) {
+				GinkgoHelper()
 
-			It("fails when enforce-fips is added while a user is Internal", func() {
-				current := createInternalAdminCluster()
-
-				setEnforceFIPS(current)
-				err := envtests.K8sClient.Update(ctx, current)
+				err := envtests.K8sClient.Update(ctx, aeroCluster)
 				Expect(err).To(HaveOccurred())
 
 				envtests.NewStatusErrorMatcher().
-					WithMessageSubstrings(testutil.WebhookErrorPrefix,
-						"authMode for all users must be PKIOnly when service.enforce-fips is true").
+					WithMessageSubstrings(testutil.WebhookErrorPrefix, msg).
 					Validate(err)
+			}
+
+			It("fails when enforce-fips is added while a user is Internal", func() {
+				current := createInternalAdminCluster(fipsTestImage)
+
+				setEnforceFIPS(current)
+				expectUpdateError(current, "authMode for all users must be PKIOnly when service.enforce-fips is true")
 			})
 
-			It("allows enforce-fips to be added with users switched to PKIOnly in the same update", func() {
-				current := createInternalAdminCluster()
+			It("fails when enforce-fips is added with users switched to PKIOnly in the same update", func() {
+				current := createInternalAdminCluster(fipsTestImage)
 
-				current.Spec.AerospikeAccessControl.Users[0].AuthMode = asdbv1.AerospikeAuthModePKIOnly
-				current.Spec.AerospikeAccessControl.Users[0].SecretName = ""
+				setAdminPKIOnly(current)
+				setEnforceFIPS(current)
+				expectUpdateError(current, singleUpdateErr)
+			})
+
+			It("fails when the UBI image, enforce-fips and PKIOnly users are set in the same update", func() {
+				current := createInternalAdminCluster(testutil.BaseEnterpriseImage + ":8.2.1.0")
+
+				current.Spec.Image = fipsTestImage
+				setAdminPKIOnly(current)
+				setEnforceFIPS(current)
+				expectUpdateError(current, singleUpdateErr)
+			})
+
+			It("fails when enforce-fips is added before the tls-authenticate-client rollout completes", func() {
+				current := createInternalAdminCluster(fipsTestImage)
+
+				networkConf := current.Spec.AerospikeConfig.Value[asdbv1.ConfKeyNetwork].(map[string]interface{})
+				serviceConf := networkConf[asdbv1.ConfKeyNetworkService].(map[string]interface{})
+
+				// Pods run with tls-authenticate-client 'false'.
+				serviceConf["tls-authenticate-client"] = "false"
+				current.Status.AerospikeConfig = current.Spec.AerospikeConfig.DeepCopy()
+				Expect(envtests.K8sClient.Status().Update(ctx, current)).To(Succeed())
+
+				setAdminPKIOnly(current)
+				Expect(envtests.K8sClient.Update(ctx, current)).To(Succeed())
+
+				setEnforceFIPS(current)
+				expectUpdateError(current, "cannot set service.enforce-fips to true while pods still run with "+
+					"tls-authenticate-client 'false'")
+
+				// The operator updates the status after the rollout.
+				current, err := testCluster.GetCluster(envtests.K8sClient, ctx, clusterNamespacedName)
+				Expect(err).ToNot(HaveOccurred())
+
+				current.Status.AerospikeConfig = current.Spec.AerospikeConfig.DeepCopy()
+				Expect(envtests.K8sClient.Status().Update(ctx, current)).To(Succeed())
+
+				setEnforceFIPS(current)
+				Expect(envtests.K8sClient.Update(ctx, current)).To(Succeed())
+			})
+
+			It("allows PKIOnly users first, then the UBI image with enforce-fips", func() {
+				current := createInternalAdminCluster(testutil.BaseEnterpriseImage + ":8.2.1.0")
+
+				setAdminPKIOnly(current)
+				Expect(envtests.K8sClient.Update(ctx, current)).To(Succeed())
+
+				current.Spec.Image = fipsTestImage
 				setEnforceFIPS(current)
 				Expect(envtests.K8sClient.Update(ctx, current)).To(Succeed())
 			})
