@@ -1537,29 +1537,24 @@ var _ = Describe("AerospikeCluster access control validation (envtests)", func()
 				expectUpdateError(current, singleUpdateErr)
 			})
 
-			It("fails when enforce-fips is added before the tls-authenticate-client rollout completes", func() {
+			It("fails when enforce-fips is added before the operator applies the PKIOnly users", func() {
 				current := createInternalAdminCluster(fipsTestImage)
 
-				networkConf := current.Spec.AerospikeConfig.Value[asdbv1.ConfKeyNetwork].(map[string]interface{})
-				serviceConf := networkConf[asdbv1.ConfKeyNetworkService].(map[string]interface{})
-
-				// Pods run with tls-authenticate-client 'false'.
-				serviceConf["tls-authenticate-client"] = "false"
-				current.Status.AerospikeConfig = current.Spec.AerospikeConfig.DeepCopy()
+				// The operator has applied the Internal admin.
+				current.Status.AerospikeAccessControl = current.Spec.AerospikeAccessControl.DeepCopy()
 				Expect(envtests.K8sClient.Status().Update(ctx, current)).To(Succeed())
 
 				setAdminPKIOnly(current)
 				Expect(envtests.K8sClient.Update(ctx, current)).To(Succeed())
 
 				setEnforceFIPS(current)
-				expectUpdateError(current, "cannot set service.enforce-fips to true while pods still run with "+
-					"tls-authenticate-client 'false'")
+				expectUpdateError(current, singleUpdateErr)
 
-				// The operator updates the status after the rollout.
+				// The operator applies the PKIOnly admin and updates the status.
 				current, err := testCluster.GetCluster(envtests.K8sClient, ctx, clusterNamespacedName)
 				Expect(err).ToNot(HaveOccurred())
 
-				current.Status.AerospikeConfig = current.Spec.AerospikeConfig.DeepCopy()
+				current.Status.AerospikeAccessControl = current.Spec.AerospikeAccessControl.DeepCopy()
 				Expect(envtests.K8sClient.Status().Update(ctx, current)).To(Succeed())
 
 				setEnforceFIPS(current)

@@ -91,16 +91,6 @@ func TestGetClientPolicyAuth(t *testing.T) {
 			wantPassword: adminPassword,
 			wantAuthMode: as.AuthModeInternal,
 		},
-		{
-			// The admin was changed to PKIOnly, then enforce-fips was set to true
-			// before the operator applied the admin change.
-			name:         "enforce-fips with an Internal admin still in status",
-			image:        ubiImage,
-			enforceFIPS:  true,
-			admin:        &pkiAdmin,
-			statusAdmin:  &internalAdmin,
-			wantAuthMode: as.AuthModePKI,
-		},
 	}
 
 	for _, tc := range tests {

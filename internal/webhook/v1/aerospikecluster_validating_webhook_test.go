@@ -229,7 +229,7 @@ func TestValidateImageUpdateFromFederal(t *testing.T) {
 
 // TestValidateEnforceFIPSAndPKIOnlyUpdate checks that enforce-fips cannot be turned on
 // in the same update that changes users from Internal to PKIOnly,
-// or while pods still run with tls-authenticate-client 'false'.
+// or before the operator has applied that change.
 func TestValidateEnforceFIPSAndPKIOnlyUpdate(t *testing.T) {
 	const (
 		pkiOnly  = asdbv1.AerospikeAuthModePKIOnly
@@ -252,39 +252,32 @@ func TestValidateEnforceFIPSAndPKIOnlyUpdate(t *testing.T) {
 	withoutAccessControl := spec(false, nil)
 	withoutAccessControl.AerospikeAccessControl = nil
 
-	statusConfig := func(clientAuth interface{}) *asdbv1.AerospikeConfigSpec {
-		return &asdbv1.AerospikeConfigSpec{Value: map[string]interface{}{
-			asdbv1.ConfKeyNetwork: map[string]interface{}{
-				asdbv1.ConfKeyNetworkService: map[string]interface{}{"tls-authenticate-client": clientAuth},
-			},
-		}}
-	}
-
 	tests := []struct {
-		oldSpec      *asdbv1.AerospikeClusterSpec
-		newSpec      *asdbv1.AerospikeClusterSpec
-		statusConfig *asdbv1.AerospikeConfigSpec
-		name         string
-		wantErr      bool
+		oldSpec     *asdbv1.AerospikeClusterSpec
+		newSpec     *asdbv1.AerospikeClusterSpec
+		name        string
+		statusUsers []asdbv1.AerospikeUserSpec
+		wantErr     bool
 	}{
 		{
-			name:    "pods still run with tls-authenticate-client false",
+			name:    "users still Internal in status",
 			oldSpec: spec(false, users(pkiOnly, pkiOnly)), newSpec: spec(true, users(pkiOnly, pkiOnly)),
-			statusConfig: statusConfig("false"), wantErr: true,
+			statusUsers: users(internal, internal), wantErr: true,
 		},
 		{
-			name:    "pods run with tls-authenticate-client any",
+			name:    "users without authMode in status",
 			oldSpec: spec(false, users(pkiOnly, pkiOnly)), newSpec: spec(true, users(pkiOnly, pkiOnly)),
-			statusConfig: statusConfig("any"),
+			statusUsers: users("", ""), wantErr: true,
 		},
 		{
-			name:    "pods run with a list of client names",
+			name:    "one user still Internal in status",
 			oldSpec: spec(false, users(pkiOnly, pkiOnly)), newSpec: spec(true, users(pkiOnly, pkiOnly)),
-			statusConfig: statusConfig([]interface{}{"admin"}),
+			statusUsers: users(pkiOnly, internal), wantErr: true,
 		},
 		{
-			name:    "no PKIOnly users",
-			oldSpec: withoutAccessControl, newSpec: spec(true, nil), statusConfig: statusConfig("false"),
+			name:    "users PKIOnly in status",
+			oldSpec: spec(false, users(pkiOnly, pkiOnly)), newSpec: spec(true, users(pkiOnly, pkiOnly)),
+			statusUsers: users(pkiOnly, pkiOnly),
 		},
 		{
 			name:    "all users changed to PKIOnly",
@@ -299,7 +292,7 @@ func TestValidateEnforceFIPSAndPKIOnlyUpdate(t *testing.T) {
 			oldSpec: spec(false, users(pkiOnly, internal)), newSpec: spec(true, users(pkiOnly, pkiOnly)), wantErr: true,
 		},
 		{
-			name:    "users already PKIOnly",
+			name:    "users already PKIOnly, no users in status",
 			oldSpec: spec(false, users(pkiOnly, pkiOnly)), newSpec: spec(true, users(pkiOnly, pkiOnly)),
 		},
 		{
@@ -322,10 +315,12 @@ func TestValidateEnforceFIPSAndPKIOnlyUpdate(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			status := &asdbv1.AerospikeClusterStatus{}
-			status.AerospikeConfig = tc.statusConfig
+			oldStatus := &asdbv1.AerospikeClusterStatus{}
+			if tc.statusUsers != nil {
+				oldStatus.AerospikeAccessControl = &asdbv1.AerospikeAccessControlSpec{Users: tc.statusUsers}
+			}
 
-			err := validateEnforceFIPSAndPKIOnlyUpdate(tc.oldSpec, tc.newSpec, status)
+			err := validateEnforceFIPSAndPKIOnlyUpdate(tc.oldSpec, tc.newSpec, oldStatus)
 			if (err != nil) != tc.wantErr {
 				t.Errorf("validateEnforceFIPSAndPKIOnlyUpdate() error = %v, wantErr %v", err, tc.wantErr)
 			}

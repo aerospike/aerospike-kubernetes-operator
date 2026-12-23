@@ -288,7 +288,7 @@ func (acv *AerospikeClusterCustomValidator) ValidateUpdate(_ context.Context,
 	}
 
 	if err := validateEnforceFIPSAndPKIOnlyUpdate(
-		&oldObject.Spec, &aerospikeCluster.Spec, &aerospikeCluster.Status,
+		&oldObject.Spec, &aerospikeCluster.Spec, &oldObject.Status,
 	); err != nil {
 		return warnings, err
 	}
@@ -3502,39 +3502,41 @@ func validateTLSAndPKIOnlyUpdate(oldSpec, newSpec *asdbv1.AerospikeClusterSpec,
 }
 
 // validateEnforceFIPSAndPKIOnlyUpdate blocks turning on enforce-fips and changing users to PKIOnly in a single update.
-// It also blocks turning on enforce-fips while pods still run with tls-authenticate-client 'false'.
-// With enforce-fips true, the operator logs in to all pods with its client certificate.
+// It also blocks turning on enforce-fips before the operator has applied an earlier change to PKIOnly.
 func validateEnforceFIPSAndPKIOnlyUpdate(oldSpec, newSpec *asdbv1.AerospikeClusterSpec,
-	status *asdbv1.AerospikeClusterStatus) error {
+	oldStatus *asdbv1.AerospikeClusterStatus) error {
 	if asdbv1.IsFIPSEnforced(oldSpec) || !asdbv1.IsFIPSEnforced(newSpec) {
 		return nil
 	}
 
 	newUsers := asdbv1.GetUsersFromSpec(newSpec)
 
-	for name, oldUser := range asdbv1.GetUsersFromSpec(oldSpec) {
-		if asdbv1.IsAuthModeInternal(oldUser.AuthMode) &&
-			newUsers[name].AuthMode == asdbv1.AerospikeAuthModePKIOnly {
-			return fmt.Errorf(
-				"cannot set service.%s to true and change users to PKIOnly authMode in a single update; "+
-					"first change all users to PKIOnly and wait for the rollout to complete, then set service.%s to true",
-				asdbv1.ConfKeyEnforceFIPS, asdbv1.ConfKeyEnforceFIPS,
-			)
+	// changesToPKIOnly checks if any user changes from Internal to PKIOnly.
+	changesToPKIOnly := func(accessControl *asdbv1.AerospikeAccessControlSpec) bool {
+		if accessControl == nil {
+			return false
 		}
+
+		for idx := range accessControl.Users {
+			user := &accessControl.Users[idx]
+			if asdbv1.IsAuthModeInternal(user.AuthMode) &&
+				newUsers[user.Name].AuthMode == asdbv1.AerospikeAuthModePKIOnly {
+				return true
+			}
+		}
+
+		return false
 	}
 
-	// Status keeps the old config until the rollout completes.
-	// Pods with tls-authenticate-client 'false' reject the operator's client certificate login.
-	if hasPKIOnlyUser(newSpec) && status.AerospikeConfig != nil {
-		networkConf, _ := status.AerospikeConfig.Value[asdbv1.ConfKeyNetwork].(map[string]interface{})
-		serviceConf, _ := networkConf[asdbv1.ConfKeyNetworkService].(map[string]interface{})
-
-		if serviceConf["tls-authenticate-client"] == "false" {
-			return fmt.Errorf(
-				"cannot set service.%s to true while pods still run with tls-authenticate-client 'false'; "+
-					"wait for the rollout to complete first", asdbv1.ConfKeyEnforceFIPS,
-			)
-		}
+	// Block enforce-fips if a user is PKIOnly in the new spec but still Internal in:
+	// 1. the old spec: both changes are in the same update.
+	// 2. the old status: the operator has not applied the earlier PKIOnly change yet.
+	if changesToPKIOnly(oldSpec.AerospikeAccessControl) || changesToPKIOnly(oldStatus.AerospikeAccessControl) {
+		return fmt.Errorf(
+			"cannot set service.%s to true and change users to PKIOnly authMode in a single update; "+
+				"first change all users to PKIOnly and wait for the rollout to complete, then set service.%s to true",
+			asdbv1.ConfKeyEnforceFIPS, asdbv1.ConfKeyEnforceFIPS,
+		)
 	}
 
 	return nil
