@@ -53,14 +53,14 @@ func TestGetClientPolicyAuth(t *testing.T) {
 	}
 
 	tests := []struct {
-		name          string
-		image         string
-		admin         *asdbv1.AerospikeUserSpec
-		wantUser      string
-		wantPassword  string
-		wantAuthMode  as.AuthMode
-		enforceFIPS   bool
-		adminInStatus bool
+		name         string
+		image        string
+		admin        *asdbv1.AerospikeUserSpec
+		statusAdmin  *asdbv1.AerospikeUserSpec
+		wantUser     string
+		wantPassword string
+		wantAuthMode as.AuthMode
+		enforceFIPS  bool
 	}{
 		{
 			name:         "new enterprise cluster with enforce-fips",
@@ -83,13 +83,23 @@ func TestGetClientPolicyAuth(t *testing.T) {
 			wantAuthMode: as.AuthModePKI,
 		},
 		{
-			name:          "enterprise cluster with an Internal admin in status",
-			image:         ubiImage,
-			admin:         &internalAdmin,
-			adminInStatus: true,
-			wantUser:      asdbv1.AdminUsername,
-			wantPassword:  adminPassword,
-			wantAuthMode:  as.AuthModeInternal,
+			name:         "enterprise cluster with an Internal admin in status",
+			image:        ubiImage,
+			admin:        &internalAdmin,
+			statusAdmin:  &internalAdmin,
+			wantUser:     asdbv1.AdminUsername,
+			wantPassword: adminPassword,
+			wantAuthMode: as.AuthModeInternal,
+		},
+		{
+			// The admin was changed to PKIOnly, then enforce-fips was set to true
+			// before the operator applied the admin change.
+			name:         "enforce-fips with an Internal admin still in status",
+			image:        ubiImage,
+			enforceFIPS:  true,
+			admin:        &pkiAdmin,
+			statusAdmin:  &internalAdmin,
+			wantAuthMode: as.AuthModePKI,
 		},
 	}
 
@@ -110,9 +120,11 @@ func TestGetClientPolicyAuth(t *testing.T) {
 				}
 			}
 
-			if tc.adminInStatus {
+			if tc.statusAdmin != nil {
 				ac.Status.Image = tc.image
-				ac.Status.AerospikeAccessControl = ac.Spec.AerospikeAccessControl.DeepCopy()
+				ac.Status.AerospikeAccessControl = &asdbv1.AerospikeAccessControlSpec{
+					Users: []asdbv1.AerospikeUserSpec{*tc.statusAdmin},
+				}
 			}
 
 			secret := &corev1.Secret{
