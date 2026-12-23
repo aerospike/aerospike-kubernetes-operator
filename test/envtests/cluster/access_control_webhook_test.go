@@ -1218,14 +1218,18 @@ var _ = Describe("AerospikeCluster access control validation (envtests)", func()
 
 		Context("spec.aerospikeAccessControl (backup-restore roles)", func() {
 			Context("positive", func() {
-				It("allows backup-admin and restore-admin when backup-restore preview is enabled", func() {
-					aeroCluster := testCluster.CreateDummyAerospikeCluster(clusterNamespacedName, 2)
-					aeroCluster.Spec.PreviewFeatures = []string{asdbv1.PreviewFeatureBackupRestore}
-					aeroCluster.Spec.Image = testutil.GetEnterpriseImage(testutil.BackupRestoreServerVersion)
-					aeroCluster.Spec.AerospikeAccessControl = backupRestoreUserAccessControl()
+				It("allows backup-admin and restore-admin roles and privileges when backup-restore preview is enabled",
+					func() {
+						aeroCluster := testCluster.CreateDummyAerospikeCluster(clusterNamespacedName, 2)
+						aeroCluster.Spec.PreviewFeatures = []string{asdbv1.PreviewFeatureBackupRestore}
+						aeroCluster.Spec.Image = testutil.GetEnterpriseImage(testutil.BackupRestoreServerVersion)
+						aeroCluster.Spec.AerospikeAccessControl = backupRestoreUserAccessControl()
+						aeroCluster.Spec.AerospikeAccessControl.Roles = []asdbv1.AerospikeRoleSpec{
+							{Name: "abs-backup-restore", Privileges: []string{"backup-admin", "restore-admin"}},
+						}
 
-					Expect(envtests.K8sClient.Create(ctx, aeroCluster)).To(Succeed())
-				})
+						Expect(envtests.K8sClient.Create(ctx, aeroCluster)).To(Succeed())
+					})
 
 				It("allows a custom role named backup-admin when backup-restore preview is disabled", func() {
 					aeroCluster := testCluster.CreateDummyAerospikeCluster(clusterNamespacedName, 2)
@@ -1258,17 +1262,22 @@ var _ = Describe("AerospikeCluster access control validation (envtests)", func()
 						"restore-admin", testutil.WebhookErrorPrefix)
 				})
 
-				It("fails on backup-admin privilege in a custom role", func() {
-					aeroCluster := testCluster.CreateDummyAerospikeCluster(clusterNamespacedName, 2)
-					aeroCluster.Spec.PreviewFeatures = []string{asdbv1.PreviewFeatureBackupRestore}
-					aeroCluster.Spec.Image = testutil.GetEnterpriseImage(testutil.BackupRestoreServerVersion)
-					aeroCluster.Spec.AerospikeAccessControl.Roles = []asdbv1.AerospikeRoleSpec{
-						{Name: "abs-backup", Privileges: []string{"backup-admin"}},
-					}
+				DescribeTable("fails on a backup-admin privilege in a custom role",
+					func(previewFeatures []string, privilege string, msgSubs ...string) {
+						aeroCluster := testCluster.CreateDummyAerospikeCluster(clusterNamespacedName, 2)
+						aeroCluster.Spec.PreviewFeatures = previewFeatures
+						aeroCluster.Spec.Image = testutil.GetEnterpriseImage(testutil.BackupRestoreServerVersion)
+						aeroCluster.Spec.AerospikeAccessControl.Roles = []asdbv1.AerospikeRoleSpec{
+							{Name: "abs-backup", Privileges: []string{privilege}},
+						}
 
-					expectDeployFailsACWebhook(ctx, aeroCluster, "invalid privilege", "backup-admin",
-						testutil.WebhookErrorPrefix)
-				})
+						expectDeployFailsACWebhook(ctx, aeroCluster, append(msgSubs, testutil.WebhookErrorPrefix)...)
+					},
+					Entry("when backup-restore preview is disabled", nil, "backup-admin",
+						"backup-admin", "needs", asdbv1.PreviewFeatureBackupRestore),
+					Entry("with a namespace scope", []string{asdbv1.PreviewFeatureBackupRestore}, "backup-admin.test",
+						"backup-admin.test", "cannot have namespace or set scope"),
+				)
 			})
 		})
 
