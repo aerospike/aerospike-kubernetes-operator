@@ -300,6 +300,11 @@ func TestValidateEnforceFIPSAndPKIOnlyUpdate(t *testing.T) {
 			oldSpec: spec(false, users(pkiOnly, pkiOnly)[:1]), newSpec: spec(true, users(pkiOnly, pkiOnly)),
 		},
 		{
+			name:    "Internal user removed",
+			oldSpec: spec(false, users(pkiOnly, internal)), newSpec: spec(true, users(pkiOnly, pkiOnly)[:1]),
+			statusUsers: users(pkiOnly, internal),
+		},
+		{
 			name:    "users changed to PKIOnly without enforce-fips",
 			oldSpec: spec(false, users(internal, internal)), newSpec: spec(false, users(pkiOnly, pkiOnly)),
 		},

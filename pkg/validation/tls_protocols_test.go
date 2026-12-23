@@ -52,9 +52,9 @@ func TestValidateTLSProtocolsMode(t *testing.T) {
 		{protocols: ""},
 		// A name the operator doesn't know is left to the server.
 		{fips: true, protocols: "TLSv13"},
-		{protocols: "TLSv1.1,+TLSv1.4"},
+		{fips: true, protocols: "TLSv1.1,+TLSv1.4"},
 		// A missing prefix is left to validateTLSProtocols.
-		{protocols: "TLSv1.2,TLSv1.3"},
+		{fips: true, protocols: "TLSv1.2,TLSv1.3"},
 	}
 
 	for _, tc := range tests {

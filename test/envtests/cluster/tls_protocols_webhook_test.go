@@ -139,6 +139,24 @@ var _ = Describe("TLS protocols webhook validation", func() {
 		Entry("non-FIPS allows TLSv1.3", false, tlsProtocolsC, ""),
 	)
 
+	It("rejects TLSv1.1 only when enforce-fips is set only in the racks", func() {
+		aeroCluster := newTLSProtocolsCluster(nsName, "TLSv1.1", true)
+
+		serviceConf := aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyService].(map[string]interface{})
+		delete(serviceConf, asdbv1.ConfKeyEnforceFIPS)
+
+		aeroCluster.Spec.RackConfig.Racks = []asdbv1.Rack{
+			{ID: 1, InputAerospikeConfig: enforceFIPSRackConfig()},
+			{ID: 2, InputAerospikeConfig: enforceFIPSRackConfig()},
+		}
+
+		err := envtests.K8sClient.Create(ctx, aeroCluster)
+		Expect(err).To(HaveOccurred())
+		envtests.NewStatusErrorMatcher().
+			WithMessageSubstrings(testutil.WebhookErrorPrefix, "leave none that FIPS mode allows").
+			Validate(err)
+	})
+
 	// The webhook warns when FIPS mode will ignore TLSv1 or TLSv1.1 in protocols.
 	DescribeTable("FIPS mode warning",
 		func(fips bool, protocols string, wantWarn bool) {
@@ -237,10 +255,9 @@ var _ = Describe("TLS protocols webhook validation", func() {
 		Entry("rejects all to C", "all", "all", tlsProtocolsC, true),
 		Entry("rejects C to A while B to C rolls out", tlsProtocolsB, tlsProtocolsC, tlsProtocolsA, true),
 		Entry("rejects B to C while A to B rolls out", tlsProtocolsA, tlsProtocolsB, tlsProtocolsC, true),
+		Entry("rejects a change sharing only TLS 1.1", "TLSv1.1,+TLSv1.3", "TLSv1.1,+TLSv1.3", "all", true),
 	)
 
-	// Outside FIPS mode a value with TLSv1.1 and TLSv1.3 but no TLSv1.2 is rejected, so this case only
-	// exists in FIPS mode.
 	DescribeTable("protocols update in FIPS mode", updateTLSProtocols(true),
 		Entry("rejects a change sharing only TLS 1.1, which FIPS mode ignores",
 			"TLSv1.1,+TLSv1.3", "TLSv1.1,+TLSv1.3", "all", true),
