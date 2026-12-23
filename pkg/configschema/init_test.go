@@ -2,7 +2,6 @@ package configschema
 
 import (
 	"encoding/json"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -11,28 +10,6 @@ import (
 	asdbv1 "github.com/aerospike/aerospike-kubernetes-operator/v4/api/v1"
 	"github.com/aerospike/aerospike-management-lib/asconfig"
 )
-
-func TestOptionsFromEnv(t *testing.T) {
-	tests := []struct {
-		name string
-		dir  string
-		want string
-	}{
-		{name: "unset means embedded schemas only"},
-		{name: "dir is passed through", dir: "/etc/aerospike/schemas", want: "/etc/aerospike/schemas"},
-		{name: "surrounding spaces are dropped", dir: " /etc/aerospike/schemas ", want: "/etc/aerospike/schemas"},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv(DirEnvVar, tc.dir)
-
-			if opts := OptionsFromEnv(); opts.Dir != tc.want {
-				t.Fatalf("OptionsFromEnv = %+v, want Dir %q", opts, tc.want)
-			}
-		})
-	}
-}
 
 // Init hands the embedded schemas to the management lib and installs a resolver over
 // the same versions, so a version the lib knows resolves to itself and a later one
@@ -55,7 +32,7 @@ func TestInitLoadsEmbeddedSchemasIntoLibAndResolver(t *testing.T) {
 
 	latest := versions[len(versions)-1]
 
-	if err = Init(logr.Discard(), Options{}); err != nil {
+	if err = Init(logr.Discard(), ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -91,10 +68,10 @@ func TestInitLoadsEmbeddedSchemasIntoLibAndResolver(t *testing.T) {
 	}
 }
 
-// Init loads two builds of one server version from the directory, side by side, into
-// the management lib and the resolver. Each build is validated against its own schema,
-// and a third build of the same version gets neither.
-func TestInitLoadsImageBuildsIntoLibAndResolver(t *testing.T) {
+// Init loads the schemas of several server image tags of one server version from the
+// directory, side by side, into the management lib and the resolver. Each tag is
+// validated against its own schema, and any other tag of the same version gets none.
+func TestInitLoadsImageTagsIntoLibAndResolver(t *testing.T) {
 	prev := SetResolver(nil)
 
 	t.Cleanup(func() { SetResolver(prev) })
@@ -107,47 +84,64 @@ func TestInitLoadsImageBuildsIntoLibAndResolver(t *testing.T) {
 
 	const (
 		version = "99.1.0.0"
-		older   = version + "-17-gaaaaaaa"
-		newer   = version + "-42-gbbbbbbb"
-		other   = version + "-50-gccccccc"
-		// A parameter only the newer build's schema has.
+		older   = version + "-17-gaaaaaaa_20261217T112116Z"
+		newer   = version + "-42_20261217T112116Z"
+		// The Ubuntu and UBI images of one branch build, which differ in their timestamps.
+		ubuntu = "SERVER-3024-x-" + version + "-48-gd2680ddb5-1_20261217T112116Z"
+		ubi    = "SERVER-3024-x-" + version + "-48-gd2680ddb5-1_20261217T112030Z"
+		// The branch build rebuilt later, which no schema image covers.
+		rebuilt = "SERVER-3024-x-" + version + "-48-gd2680ddb5-1_20261218T000000Z"
+		// A parameter only the newer and the branch builds' schemas have.
 		newParameter = "dev-build-parameter"
 	)
 
+	libKey := func(tag string) string { return imageKeyPrefix + tag }
+
 	dir := t.TempDir()
 	writeFile(t, dir, legacyFile(older), embedded["8.2.0"])
-	writeFile(t, dir, legacyFile(newer), withServiceParameter(t, embedded["8.2.0"], newParameter))
 
-	if err = Init(logr.Discard(), Options{Dir: dir}); err != nil {
+	for _, tag := range []string{newer, ubuntu, ubi} {
+		writeFile(t, dir, legacyFile(tag), withServiceParameter(t, embedded["8.2.0"], newParameter))
+	}
+
+	if err = Init(logr.Discard(), dir); err != nil {
 		t.Fatal(err)
 	}
 
-	for _, build := range []string{older, newer} {
-		got := Resolve(serverImage(build), version, fallbackPolicy())
-		if got != (SchemaResolution{SchemaVersion: build, FromImage: true}) {
-			t.Fatalf("Resolve(%s) = %+v, want its own image schema", build, got)
+	for _, tag := range []string{older, newer, ubuntu, ubi} {
+		got := Resolve(serverImage(tag), version, fallbackPolicy())
+		if got != (SchemaResolution{SchemaVersion: libKey(tag), Tag: tag}) {
+			t.Fatalf("Resolve(%s) = %+v, want its own image schema", tag, got)
 		}
 	}
 
-	// The lib's upgrade check accepts a move between the two builds.
-	if err = asconfig.IsValidUpgrade(older, newer); err != nil {
-		t.Fatalf("IsValidUpgrade(%s, %s) = %v", older, newer, err)
+	// The lib's upgrade check accepts moves between the tags.
+	for _, move := range [][2]string{{older, newer}, {newer, ubuntu}, {ubuntu, ubi}, {ubi, older}} {
+		if err = asconfig.IsValidUpgrade(libKey(move[0]), libKey(move[1])); err != nil {
+			t.Fatalf("IsValidUpgrade(%s, %s) = %v", move[0], move[1], err)
+		}
 	}
 
 	conf := testConfig()
 	conf["service"].(map[string]interface{})[newParameter] = true
 
-	if ok, _ := isValid(t, conf, newer); !ok {
-		t.Fatalf("config with %s rejected against the %s schema", newParameter, newer)
+	for _, tag := range []string{newer, ubuntu, ubi} {
+		if ok, _ := isValid(t, conf, libKey(tag)); !ok {
+			t.Fatalf("config with %s rejected against the %s schema", newParameter, tag)
+		}
+
+		if _, err = asconfig.GetDynamic(libKey(tag)); err != nil {
+			t.Fatalf("lib cannot use the schema key %q: %v", libKey(tag), err)
+		}
 	}
 
-	if ok, _ := isValid(t, conf, older); ok {
+	if ok, _ := isValid(t, conf, libKey(older)); ok {
 		t.Fatalf("config with %s accepted against the %s schema", newParameter, older)
 	}
 
-	// A build without an image gets no image schema, even with the fallback allowed.
-	if got := Resolve(serverImage(other), version, fallbackPolicy()); got != (SchemaResolution{SchemaVersion: version}) {
-		t.Fatalf("Resolve(%s) = %+v, want the version unchanged", other, got)
+	// A tag without a schema file gets no image schema, even with the fallback allowed.
+	if got := Resolve(serverImage(rebuilt), version, fallbackPolicy()); got != (SchemaResolution{SchemaVersion: version}) {
+		t.Fatalf("Resolve(%s) = %+v, want the version unchanged", rebuilt, got)
 	}
 
 	if supported, _ := asconfig.IsSupportedVersion(version); supported {
@@ -212,14 +206,4 @@ func isValid(t *testing.T, conf map[string]interface{}, version string) (bool, [
 	ok, validationErrs, _ := asConf.IsValid(logr.Discard(), version)
 
 	return ok, validationErrs
-}
-
-func TestInitFailsOnMissingDir(t *testing.T) {
-	prev := SetResolver(nil)
-
-	t.Cleanup(func() { SetResolver(prev) })
-
-	if err := Init(logr.Discard(), Options{Dir: filepath.Join(t.TempDir(), "absent")}); err == nil {
-		t.Fatal("Init with a missing directory returned no error")
-	}
 }

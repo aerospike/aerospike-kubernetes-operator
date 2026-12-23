@@ -18,19 +18,23 @@ import (
 	"github.com/aerospike/aerospike-kubernetes-operator/v4/test/testutil"
 )
 
-// Config schema images provide the schema of one server build each. Two builds of the
-// same server version load side by side, each cluster is validated against the schema of
-// the build its image tag names, and a build without an image gets none of them.
+// Config schema images provide the schemas of exact server image tags. Several tags of
+// the same server version load side by side, each cluster is validated against the
+// schema of its own server image tag, and any other tag gets none of them.
 var _ = Describe("Config schema images", func() {
 	const (
 		clusterName = "schema-dir"
 
-		// Builds of a version that will never get a built-in schema.
-		version    = "8.1.77.0"
-		devBuild   = version + "-17-gaaaaaaa"
-		nextBuild  = version + "-42-gbbbbbbb"
-		noImageYet = version + "-50-gccccccc"
-		ciImageTag = "SERVER-123-x-" + nextBuild + "_20261215T101010Z"
+		// Server image tags of a version that will never get a built-in schema, as CI
+		// tags them and as their schema files name them.
+		version = "8.1.77.0"
+		devTag  = version + "-17-gaaaaaaa_20261217T112116Z"
+		nextTag = version + "-42_20261217T112116Z"
+		// The Ubuntu and UBI images of a branch build, whose timestamps differ, and the
+		// same build rebuilt later, which no schema file covers.
+		branchUbuntu  = "SERVER-3024-legacy-schema-image-" + version + "-48-gd2680ddb5-1_20261217T112116Z"
+		branchUBI     = "SERVER-3024-legacy-schema-image-" + version + "-48-gd2680ddb5-1_20261217T112030Z"
+		branchRebuilt = "SERVER-3024-legacy-schema-image-" + version + "-48-gd2680ddb5-1_20261218T000000Z"
 
 		newParam    = "dev-build-parameter"
 		newPreview  = "dev-build-preview"
@@ -113,25 +117,27 @@ var _ = Describe("Config schema images", func() {
 	}
 
 	// The operator reads the directory once at startup, so each spec starts the schemas
-	// over with both builds' files in place, named the way a config schema image names
-	// them. Only the next build's schema has newParam.
+	// over with the tags' files in place, named the way a config schema image names them.
+	// Only the next and the branch builds' schemas have newParam.
 	BeforeEach(func() {
 		GinkgoT().Setenv(asdbv1.AllowUnvalidatedVersionsEnvVar, "")
 
 		dir := GinkgoT().TempDir()
 
-		for build, schema := range map[string][]byte{
-			devBuild:  legacySchema(false),
-			nextBuild: legacySchema(true),
+		for tag, schema := range map[string][]byte{
+			devTag:       legacySchema(false),
+			nextTag:      legacySchema(true),
+			branchUbuntu: legacySchema(true),
+			branchUBI:    legacySchema(true),
 		} {
-			name := "aerospike_config_schema_" + build + "_legacy.json"
+			name := "aerospike_config_schema_" + tag + "_legacy.json"
 			Expect(os.WriteFile(filepath.Join(dir, name), schema, 0o600)).To(Succeed())
 		}
 
-		Expect(configschema.Init(logr.Discard(), configschema.Options{Dir: dir})).To(Succeed())
+		Expect(configschema.Init(logr.Discard(), dir)).To(Succeed())
 
 		DeferCleanup(func() {
-			Expect(configschema.Init(logr.Discard(), configschema.Options{})).To(Succeed())
+			Expect(configschema.Init(logr.Discard(), "")).To(Succeed())
 		})
 	})
 
@@ -139,29 +145,42 @@ var _ = Describe("Config schema images", func() {
 		deleteCluster(ctx, clusterNamespacedName)
 	})
 
-	It("validates each build against its own schema", func() {
-		Expect(create(withNewParam(clusterOn(nextBuild)))).To(Succeed())
-		Expect(envtests.GlobalWarnings.Warnings).To(ContainElement(ContainSubstring(nextBuild + " " + fromImage)))
+	It("validates each tag against its own schema", func() {
+		Expect(create(withNewParam(clusterOn(nextTag)))).To(Succeed())
+		Expect(envtests.GlobalWarnings.Warnings).To(ContainElement(ContainSubstring(nextTag + " " + fromImage)))
 
 		deleteCluster(ctx, clusterNamespacedName)
 
-		expectRejected(create(withNewParam(clusterOn(devBuild))), newParam)
+		expectRejected(create(withNewParam(clusterOn(devTag))), newParam)
 	})
 
-	It("finds the build in a server CI image tag", func() {
-		Expect(create(withNewParam(clusterOn(ciImageTag)))).To(Succeed())
+	It("finds the Ubuntu and the UBI image of a branch build by their exact tags", func() {
+		for _, tag := range []string{branchUbuntu, branchUBI} {
+			Expect(create(withNewParam(clusterOn(tag)))).To(Succeed())
+			Expect(envtests.GlobalWarnings.Warnings).To(ContainElement(ContainSubstring(tag + " " + fromImage)))
+
+			deleteCluster(ctx, clusterNamespacedName)
+		}
 	})
 
-	It("rejects a build that has no image of its own", func() {
-		expectRejected(create(clusterOn(noImageYet)), unsupported)
+	It("rejects the same build rebuilt with another timestamp", func() {
+		expectRejected(create(clusterOn(branchRebuilt)), unsupported)
+	})
+
+	It("upgrades from a release line build to a branch build", func() {
+		Expect(create(withNewParam(clusterOn(nextTag)))).To(Succeed())
+
+		Expect(update(func(c *asdbv1.AerospikeCluster) {
+			c.Spec.Image = testutil.GetEnterpriseImage(branchUbuntu)
+		})).To(Succeed())
 	})
 
 	It("keeps a released version on its built-in schema", func() {
 		expectRejected(create(withNewParam(clusterOn(""))), newParam)
 	})
 
-	It("passes an unknown preview feature for a build with an image", func() {
-		aeroCluster := clusterOn(nextBuild)
+	It("passes an unknown preview feature for a tag with an image", func() {
+		aeroCluster := clusterOn(nextTag)
 		aeroCluster.Spec.PreviewFeatures = []string{newPreview}
 
 		Expect(create(aeroCluster)).To(Succeed())
@@ -171,32 +190,32 @@ var _ = Describe("Config schema images", func() {
 	})
 
 	It("upgrades from one build to the next, and back", func() {
-		Expect(create(clusterOn(devBuild))).To(Succeed())
+		Expect(create(clusterOn(devTag))).To(Succeed())
 
 		// The new parameter is only valid once the cluster moves to the next build.
 		expectRejected(update(func(c *asdbv1.AerospikeCluster) { withNewParam(c) }), newParam)
 
 		Expect(update(func(c *asdbv1.AerospikeCluster) {
-			c.Spec.Image = testutil.GetEnterpriseImage(nextBuild)
+			c.Spec.Image = testutil.GetEnterpriseImage(nextTag)
 			withNewParam(c)
 		})).To(Succeed())
 
 		// Back to the first build, which needs the parameter gone again.
 		expectRejected(update(func(c *asdbv1.AerospikeCluster) {
-			c.Spec.Image = testutil.GetEnterpriseImage(devBuild)
+			c.Spec.Image = testutil.GetEnterpriseImage(devTag)
 		}), newParam)
 
 		Expect(update(func(c *asdbv1.AerospikeCluster) {
-			c.Spec.Image = testutil.GetEnterpriseImage(devBuild)
+			c.Spec.Image = testutil.GetEnterpriseImage(devTag)
 			delete(c.Spec.AerospikeConfig.Value["service"].(map[string]interface{}), newParam)
 		})).To(Succeed())
 	})
 
-	It("rejects an upgrade to a build that has no image of its own", func() {
-		Expect(create(clusterOn(devBuild))).To(Succeed())
+	It("rejects an upgrade to a tag that has no schema file of its own", func() {
+		Expect(create(clusterOn(devTag))).To(Succeed())
 
 		expectRejected(update(func(c *asdbv1.AerospikeCluster) {
-			c.Spec.Image = testutil.GetEnterpriseImage(noImageYet)
+			c.Spec.Image = testutil.GetEnterpriseImage(branchRebuilt)
 		}), version, "unsupported")
 	})
 })

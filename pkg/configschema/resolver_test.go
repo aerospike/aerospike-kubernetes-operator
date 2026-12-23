@@ -183,120 +183,116 @@ func TestResolveReadsPolicyAndOperatorSetting(t *testing.T) {
 	}
 }
 
-func TestImageBuild(t *testing.T) {
-	tests := []struct {
-		image, version, want string
-	}{
-		// Server CI's dev image tag: <branch>-<build>_<timestamp>.
-		{
-			image: "artifact.aerospike.io/database-docker-dev-local/aerospike-server:" +
-				"SERVER-123-x-8.3.0.0-17-gcac8d417d_20261215T101010Z",
-			version: "8.3.0.0", want: "8.3.0.0-17-gcac8d417d",
-		},
-		// A release line's build: <build>_<timestamp>.
-		{image: "aerospike-server:8.3.0.0-88_20261215T101010Z", version: "8.3.0.0", want: "8.3.0.0-88"},
-		{
-			image:   "aerospike/aerospike-server-enterprise:8.3.0.0-17-gcac8d417d",
-			version: "8.3.0.0", want: "8.3.0.0-17-gcac8d417d",
-		},
-		// Release tags, with and without a Docker Hub revision.
-		{image: "aerospike/aerospike-server-enterprise:8.2.1.1", version: "8.2.1.1", want: "8.2.1.1"},
-		{image: "aerospike/aerospike-server-enterprise:8.2.1.1_1", version: "8.2.1.1", want: "8.2.1.1"},
-		// A branch name that holds the same version: the last one is the build.
-		{
-			image:   "aerospike-server:preview-8.3.0.0-redis-8.3.0.0-5-gaaaaaaa_20261215T101010Z",
-			version: "8.3.0.0", want: "8.3.0.0-5-gaaaaaaa",
-		},
-		{image: "aerospike-server:8.3.0.0", version: "", want: ""},
-		{image: "aerospike-server:latest", version: "8.3.0.0", want: ""},
-	}
-
-	for _, tc := range tests {
-		if got := ImageBuild(tc.image, tc.version); got != tc.want {
-			t.Errorf("ImageBuild(%q, %q) = %q, want %q", tc.image, tc.version, got, tc.want)
-		}
-	}
-}
-
-// A config schema image's schema applies to its own build only. Every other build goes
-// through the built-in schema, the fallback and the operator setting, exactly as without
-// images: no other build's image stands in.
-func TestResolverImageBuilds(t *testing.T) {
-	resolver := NewResolver(
-		testSchemaMap("8.1.2", "8.2.0", "8.2.1"),
-		[]string{"8.2.1.0-97-gd676a6e0e", "8.3.0.0-17-gaaaaaaa", "8.3.0.0-42-gbbbbbbb", "8.3.1.0"},
+// A config schema image's schema applies to its exact server image tag only. Every other
+// tag, including the same build with another timestamp, goes through the built-in
+// schema, the fallback and the operator setting, exactly as without images.
+func TestResolverImageTags(t *testing.T) {
+	const (
+		ubuntu = "SERVER-3024-x-8.3.0.0-44-gd45194da8-1_20261217T112116Z"
+		ubi    = "SERVER-3024-x-8.3.0.0-44-gd45194da8-1_20261217T112030Z"
+		devTag = "8.2.1.0-97_20261201T052354Z"
+		bare   = "8.3.1.0"
 	)
 
-	fromImage := func(build string) SchemaResolution {
-		return SchemaResolution{SchemaVersion: build, FromImage: true}
+	resolver := NewResolver(testSchemaMap("8.1.2", "8.2.0", "8.2.1"), map[string]string{
+		ubuntu: imageKeyPrefix + ubuntu,
+		ubi:    imageKeyPrefix + ubi,
+		devTag: imageKeyPrefix + devTag,
+		bare:   imageKeyPrefix + bare,
+	})
+
+	fromImage := func(tag string) SchemaResolution {
+		return SchemaResolution{SchemaVersion: imageKeyPrefix + tag, Tag: tag}
 	}
 
 	tests := []struct {
 		name        string
-		tag         string
+		image       string
 		version     string
 		want        SchemaResolution
 		fallback    bool
 		unvalidated bool
 	}{
+		{name: "ubuntu tag", image: serverImage(ubuntu), version: "8.3.0.0", want: fromImage(ubuntu)},
+		{name: "ubi tag of the same build", image: serverImage(ubi), version: "8.3.0.0", want: fromImage(ubi)},
 		{
-			name: "dev build with its own image", tag: "8.3.0.0-17-gaaaaaaa", version: "8.3.0.0",
-			want: fromImage("8.3.0.0-17-gaaaaaaa"),
+			name:  "another registry and repository with the same tag",
+			image: "registry.local:5000/mirror/aerospike-server:" + ubuntu, version: "8.3.0.0",
+			want: fromImage(ubuntu),
 		},
 		{
-			name: "second build of the same version with its own image", tag: "8.3.0.0-42-gbbbbbbb", version: "8.3.0.0",
-			want: fromImage("8.3.0.0-42-gbbbbbbb"),
-		},
-		{
-			name: "CI tag of a build with an image", tag: "SERVER-1-8.3.0.0-42-gbbbbbbb_20261215T101010Z", version: "8.3.0.0",
-			want: fromImage("8.3.0.0-42-gbbbbbbb"),
-		},
-		{
-			name: "image wins over the built-in schema for its own build", tag: "8.2.1.0-97-gd676a6e0e", version: "8.2.1.0",
-			want: fromImage("8.2.1.0-97-gd676a6e0e"),
-		},
-		{
-			name: "other builds of a built-in minor keep the built-in schema", tag: "8.2.1.1", version: "8.2.1.1",
-			want: SchemaResolution{SchemaVersion: "8.2.1.1"},
-		},
-		{
-			name: "build without an image is left to the lib", tag: "8.3.0.0-50-gccccccc", version: "8.3.0.0",
+			name:  "same build rebuilt with another timestamp has no image",
+			image: serverImage("SERVER-3024-x-8.3.0.0-44-gd45194da8-1_20261218T000000Z"), version: "8.3.0.0",
 			want: SchemaResolution{SchemaVersion: "8.3.0.0"},
 		},
 		{
-			name: "mutable tag without a build is left to the lib", tag: "8.3.0.0", version: "8.3.0.0",
+			name:  "tag without the timestamp has no image",
+			image: serverImage("SERVER-3024-x-8.3.0.0-44-gd45194da8-1"), version: "8.3.0.0",
 			want: SchemaResolution{SchemaVersion: "8.3.0.0"},
 		},
 		{
-			name: "fallback never reaches an image build", tag: "8.3.0.0-50-gccccccc", version: "8.3.0.0",
-			fallback: true, want: SchemaResolution{SchemaVersion: "8.3.0.0"},
+			name: "image wins over the built-in schema for its own tag", image: serverImage(devTag), version: "8.2.1.0",
+			want: fromImage(devTag),
 		},
 		{
-			name: "fallback to a built-in schema for a build without an image", tag: "8.2.2.0-3-gddddddd", version: "8.2.2.0",
+			name: "release tag of a built-in minor keeps the built-in schema", image: serverImage("8.2.1.1"),
+			version: "8.2.1.1", want: SchemaResolution{SchemaVersion: "8.2.1.1"},
+		},
+		{
+			name: "fallback never reaches an image tag", image: serverImage("8.3.0.0-50_20261217T112116Z"),
+			version: "8.3.0.0", fallback: true, want: SchemaResolution{SchemaVersion: "8.3.0.0"},
+		},
+		{
+			name:  "fallback to a built-in schema for a tag without an image",
+			image: serverImage("8.2.2.0-3_20261217T112116Z"), version: "8.2.2.0",
 			fallback: true, want: SchemaResolution{SchemaVersion: "8.2.1", FellBack: true},
 		},
 		{
-			name: "operator setting skips a build without an image", tag: "8.3.0.0-50-gccccccc", version: "8.3.0.0",
-			unvalidated: true, want: SchemaResolution{Skip: true},
+			name: "operator setting skips a tag without an image", image: serverImage("8.3.0.0-50_20261217T112116Z"),
+			version: "8.3.0.0", unvalidated: true, want: SchemaResolution{Skip: true},
 		},
-		// An image for the bare build 8.3.1.0 must not reach the build 8.3.1.0-5, whose
-		// version is spelled the same: the lib is given the a.b.c instead.
+		// An image for the bare tag 8.3.1.0 must not reach another tag of that version:
+		// the lib holds it under a key no version equals.
 		{
-			name: "bare image build does not stand in for another build", tag: "8.3.1.0-5-geeeeeee", version: "8.3.1.0",
-			want: SchemaResolution{SchemaVersion: "8.3.1"},
+			name: "bare image tag does not stand in for another tag", image: serverImage("8.3.1.0_1"),
+			version: "8.3.1.0", want: SchemaResolution{SchemaVersion: "8.3.1.0"},
 		},
 		{
-			name: "bare image build applies to its own tag", tag: "8.3.1.0", version: "8.3.1.0",
-			want: fromImage("8.3.1.0"),
+			name: "bare image tag applies to its own tag", image: serverImage(bare), version: "8.3.1.0",
+			want: fromImage(bare),
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := resolver.Resolve(serverImage(tc.tag), tc.version, tc.fallback, tc.unvalidated)
+			got := resolver.Resolve(tc.image, tc.version, tc.fallback, tc.unvalidated)
 			if got != tc.want {
-				t.Fatalf("Resolve(%q) = %+v, want %+v", tc.tag, got, tc.want)
+				t.Fatalf("Resolve(%q) = %+v, want %+v", tc.image, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestImageTag(t *testing.T) {
+	const tag = "SERVER-3024-legacy-schema-image-8.2.2.0-44-gd45194da8-1_20261217T112116Z"
+
+	tests := []struct {
+		image, want string
+	}{
+		{image: "aerospike/aerospike-server-enterprise:8.2.1.0", want: "8.2.1.0"},
+		{image: "artifact.aerospike.io/database-docker-dev-local/aerospike-server-enterprise:" + tag, want: tag},
+		// A registry with a port.
+		{image: "registry.local:5000/aerospike/aerospike-server-enterprise:" + tag, want: tag},
+		// A digest pinned after the tag is not part of it.
+		{image: "aerospike/aerospike-server-enterprise:" + tag + "@sha256:0123abcd", want: tag},
+		// No tag: a digest alone or a bare name.
+		{image: "aerospike/aerospike-server-enterprise@sha256:0123abcd", want: ""},
+		{image: "registry.local:5000/aerospike/aerospike-server-enterprise", want: ""},
+	}
+
+	for _, tc := range tests {
+		if got := ImageTag(tc.image); got != tc.want {
+			t.Errorf("ImageTag(%q) = %q, want %q", tc.image, got, tc.want)
+		}
 	}
 }

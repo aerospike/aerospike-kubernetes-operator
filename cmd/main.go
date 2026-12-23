@@ -270,7 +270,7 @@ func main() {
 
 	setupLog.Info("Init aerospike-server config schemas")
 
-	if err = configschema.Init(setupLog, configschema.OptionsFromEnv()); err != nil {
+	if err = configschema.Init(setupLog, strings.TrimSpace(os.Getenv(configschema.DirEnvVar))); err != nil {
 		setupLog.Error(err, "Unable to load config schemas")
 		os.Exit(1)
 	}

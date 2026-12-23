@@ -133,13 +133,14 @@ allowUnvalidatedAerospikeVersions: false # @schema type: [boolean, string, "null
 #
 # @schema type: [array, "null"]; item: object; itemRequired: [repository, tag]
 # @schema itemProperties: {repository: {type: string, minLength: 1}, tag: {type: [string, number], minLength: 1}, pullPolicy: {type: [string, "null"]}}
-# -- Config schema images, one per Aerospike server build, typically a dev build. Each
-# runs as an init container that copies the build's schema files from
-# /opt/aerospike/schema/ into a volume the operator reads at startup, so changing this
-# list restarts the operator. A schema applies only to the server build named in its
-# file name: a cluster whose server image tag carries that build, such as
-# 8.3.0.0-17-gcac8d417d, is validated against it. Images from a private registry need
-# imagePullSecrets.
+# -- Config schema images, typically for server dev builds. Each runs as an init
+# container that copies its schema files from /opt/aerospike/schema/ into a volume the
+# operator reads at startup, so changing this list restarts the operator. Each schema file is named after the full tag of one server
+# image, timestamp included, as in
+# aerospike_config_schema_SERVER-3024-x-8.2.2.0-44-gd45194da8-1_20261217T112116Z_legacy.json,
+# and applies only to a cluster whose server image has exactly that tag. Release tags
+# such as 8.2.1.0 keep using the operator's built-in schemas. Images from a private
+# registry need imagePullSecrets.
 schemaImages: []
 
 # -- Resources - limits / requests

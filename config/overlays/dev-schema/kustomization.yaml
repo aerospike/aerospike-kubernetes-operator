@@ -8,8 +8,11 @@ kind: Kustomization
 #
 # The schema applies only to the build named in its file names, such as
 # aerospike_config_schema_8.3.0.0-17-gcac8d417d_legacy.json: an AerospikeCluster whose
-# server image tag carries that build is validated against it, and may use a
-# spec.previewFeatures name this operator does not know. Set the image before deploying:
+# server image tag names that build is validated against it, and may use a
+# spec.previewFeatures name this operator does not know. A tag names the build up to its
+# first "_", without a git descriptor after the server version, on both sides: the file
+# above and the tags 8.3.0.0-17_<timestamp> and 8.3.0.0-17-gcac8d417d all name 8.3.0.0-17.
+# Set the image before deploying:
 #   sed -i.bak 's/SCHEMA_IMAGE_TAG/8.3.0.0-17-gcac8d417d/g' config/overlays/dev-schema/kustomization.yaml
 #
 # To move a cluster from one build to another, add an init container for the second

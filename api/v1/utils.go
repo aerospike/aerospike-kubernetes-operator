@@ -815,8 +815,8 @@ func GetAllPodNames(pods map[string]AerospikePodStatus) sets.Set[string] {
 }
 
 // GetImageVersion extracts the Aerospike version from a container image.
-// The implementation extracts the image tag and find the longest string from
-// it that is a version string.
+// The implementation extracts the image tag and returns the last string in it
+// that is a version string, e.g. 8.2.2.0 from <branch>-8.2.2.0-44-g<sha>_<timestamp>.
 // Note: The behaviour should match the operator's python implementation in
 // init container extracting version.
 func GetImageVersion(imageStr string) (string, error) {
@@ -836,15 +836,9 @@ func GetImageVersion(imageStr string) (string, error) {
 		)
 	}
 
-	longest := 0
-
-	for i := range matches {
-		if len(matches[i]) >= len(matches[longest]) {
-			longest = i
-		}
-	}
-
-	return matches[longest], nil
+	// The server version is the last dotted run: dev tags put a branch name,
+	// which may contain other dotted numbers, before it.
+	return matches[len(matches)-1], nil
 }
 
 func IsClientCertConfigured(certSpec *AerospikeOperatorClientCertSpec) bool {

@@ -42,9 +42,9 @@ spec:
       securityContext: {{- toYaml . | nindent 8 }}
       {{- end }}
       {{- with .Values.schemaImages }}
-      # Each config schema image holds the config schemas of one server build, in files named
-      # after the build. Its init container copies them into the shared volume, which the
-      # operator reads once at startup.
+      # Each config schema image holds config schema files named after exact server image
+      # tags. Its init container copies them into the shared volume, which the operator
+      # reads once at startup.
       initContainers:
       {{- range $i, $img := . }}
       - name: config-schema-{{ $i }}

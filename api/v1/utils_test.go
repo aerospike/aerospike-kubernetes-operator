@@ -36,3 +36,31 @@ func TestParseAllowUnvalidatedVersions(t *testing.T) {
 		})
 	}
 }
+
+func TestGetImageVersion(t *testing.T) {
+	tests := map[string]string{
+		"aerospike/aerospike-server-enterprise:8.2.1.0":                                        "8.2.1.0",
+		"aerospike/aerospike-server-enterprise:8.2.1.0_1":                                      "8.2.1.0",
+		"registry:5000/aerospike-server-enterprise:8.2.2.0-6_20261201T052354Z":                 "8.2.2.0",
+		"repo/server:SERVER-3024-legacy-schema-image-8.2.2.0-44-gd45194da8-1_20261217T112116Z": "8.2.2.0",
+		"repo/server:SERVER-3024-legacy-schema-image-8.2.2.0-48-ge5601502c-1_20261223T093035Z": "8.2.2.0",
+		"repo/server:8.2.2.0-12_20261223T093035Z":                                              "8.2.2.0",
+		"repo/server:release-8.3-8.2.2.0-48-ge5601502c-1_20261223T093035Z":                     "8.2.2.0",
+		"repo/server:backport-7.2.0.10-to-8.2.2.0-44-gd45194da8_20261217T112116Z":              "8.2.2.0",
+		"repo/server:8.2.2.0-x-8.10.10":                                                        "8.10.10",
+		"aerospike/aerospike-kubernetes-init:2.2.4":                                            "2.2.4",
+	}
+
+	for image, want := range tests {
+		got, err := GetImageVersion(image)
+		if err != nil || got != want {
+			t.Errorf("GetImageVersion(%q) = %q, %v; want %q", image, got, err, want)
+		}
+	}
+
+	for _, image := range []string{"repo/server:latest", "repo/server", "repo/server:dev"} {
+		if v, err := GetImageVersion(image); err == nil {
+			t.Errorf("GetImageVersion(%q) = %q; want error", image, v)
+		}
+	}
+}

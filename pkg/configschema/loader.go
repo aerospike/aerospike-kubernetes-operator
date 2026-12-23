@@ -6,45 +6,49 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"github.com/go-logr/logr"
 
+	asdbv1 "github.com/aerospike/aerospike-kubernetes-operator/v4/api/v1"
 	lib "github.com/aerospike/aerospike-management-lib"
-	"github.com/aerospike/aerospike-management-lib/asconfig"
 )
 
-// A config schema image names its files after the server build they are for:
-// aerospike_config_schema_<build>_legacy.json, in the format the management lib
-// validates against, and aerospike_config_schema_<build>_native.json, in the server's
-// own format, which this operator does not use.
+// A config schema image names each schema file after the full tag of one server image,
+// timestamp included: aerospike_config_schema_<tag>_legacy.json, in the format the
+// management lib validates against, and aerospike_config_schema_<tag>_native.json, in the
+// server's own format, which this operator does not use. The Ubuntu and UBI images of one
+// build carry different timestamps, so a schema image holds a file for each.
 const (
 	schemaFilePrefix = "aerospike_config_schema_"
 	legacySuffix     = "_legacy.json"
 	nativeSuffix     = "_native.json"
 )
 
-// buildRe is the shape of a server build: w.x.y.z, optionally followed by a package
-// build number or a git descriptor, as in 8.3.0.0-88 or 8.3.0.0-17-gcac8d417d.
-var buildRe = regexp.MustCompile(`^\d+\.\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$`)
+// imageKeyPrefix starts the management lib's key for a server image tag's schema. A Docker
+// tag never holds ":", so the key never equals a server version or an embedded schema's
+// key. The lib does not parse the key: the server version is passed to it separately.
+const imageKeyPrefix = "image:"
 
-var errNotSchemaFile = errors.New(
-	"not a config schema file name, want aerospike_config_schema_<build>_legacy.json")
+// imageSchema is a config schema from dir and the server version it is for.
+type imageSchema struct {
+	version string
+	schema  string
+}
 
-// loadDir reads the config schemas in dir and returns them keyed by server build.
+// loadDir reads the legacy config schemas in dir. It returns the lib key of each server
+// image tag it found a schema for, and the schemas keyed by those lib keys.
 //
-// It reads the legacy files a config schema image provides and ignores their native
-// counterparts. A schema applies only to the build named in its file name. A file that
-// cannot be used is logged and skipped, so a bad file costs only its own build. Symlinks
-// are followed, so a ConfigMap mounted at dir works too.
-func loadDir(log logr.Logger, dir string) (map[string]string, error) {
+// A file that cannot be used is logged and skipped. Symlinks are followed, so a
+// ConfigMap mounted at dir works too.
+func loadDir(log logr.Logger, dir string) (libKeys map[string]string, schemas map[string]imageSchema, err error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, fmt.Errorf("read config schema directory %s: %w", dir, err)
+		return nil, nil, fmt.Errorf("read config schema directory %s: %w", dir, err)
 	}
 
-	schemas := make(map[string]string)
+	libKeys = make(map[string]string)
+	schemas = make(map[string]imageSchema)
 
 	for _, entry := range entries {
 		name := entry.Name()
@@ -54,70 +58,41 @@ func loadDir(log logr.Logger, dir string) (map[string]string, error) {
 
 		path := filepath.Join(dir, name)
 
-		build, content, err := readSchemaFile(path)
+		tag, ok := strings.CutPrefix(name, schemaFilePrefix)
+		tag, isLegacy := strings.CutSuffix(tag, legacySuffix)
+
+		if !ok || !isLegacy {
+			log.Info("Skipping file, want aerospike_config_schema_<server image tag>_legacy.json", "file", path)
+			continue
+		}
+
+		// The same rule that reads the version from a cluster's server image.
+		version, err := asdbv1.GetImageVersion("schema:" + tag)
 		if err != nil {
 			log.Error(err, "Skipping config schema file", "file", path)
 			continue
 		}
 
-		if build == "" {
+		if cmp, err := lib.CompareVersions(version, minSupportedVersion); err != nil || cmp < 0 {
 			continue
 		}
 
-		schemas[build] = content
+		data, err := os.ReadFile(filepath.Clean(path))
+		if err == nil && !json.Valid(data) {
+			err = errors.New("not valid JSON")
+		}
 
-		log.Info("Loaded config schema from directory", "build", build, "file", path)
+		if err != nil {
+			log.Error(err, "Skipping config schema file", "file", path)
+			continue
+		}
+
+		libKey := imageKeyPrefix + tag
+		libKeys[tag] = libKey
+		schemas[libKey] = imageSchema{version: version, schema: string(data)}
+
+		log.Info("Loaded config schema from directory", "tag", tag, "file", path)
 	}
 
-	return schemas, nil
-}
-
-// readSchemaFile reads one legacy schema file and returns the build it is for. It
-// returns an empty build and no error for an entry to ignore silently: one that is not
-// a regular file, or a build below the supported floor.
-func readSchemaFile(path string) (build, content string, err error) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return "", "", err
-	}
-
-	if !info.Mode().IsRegular() {
-		return "", "", nil
-	}
-
-	build, ok := buildFromFileName(filepath.Base(path))
-	if !ok {
-		return "", "", errNotSchemaFile
-	}
-
-	base, err := asconfig.BaseVersion(build)
-	if err != nil {
-		return "", "", err
-	}
-
-	if cmp, cmpErr := lib.CompareVersions(base, minSupportedVersion); cmpErr != nil || cmp < 0 {
-		return "", "", nil
-	}
-
-	data, err := os.ReadFile(filepath.Clean(path))
-	if err != nil {
-		return "", "", err
-	}
-
-	if !json.Valid(data) {
-		return "", "", errors.New("not valid JSON")
-	}
-
-	return build, string(data), nil
-}
-
-// buildFromFileName returns the server build in a legacy schema file name.
-func buildFromFileName(name string) (string, bool) {
-	if !strings.HasPrefix(name, schemaFilePrefix) || !strings.HasSuffix(name, legacySuffix) {
-		return "", false
-	}
-
-	build := strings.TrimSuffix(strings.TrimPrefix(name, schemaFilePrefix), legacySuffix)
-
-	return build, buildRe.MatchString(build)
+	return libKeys, schemas, nil
 }

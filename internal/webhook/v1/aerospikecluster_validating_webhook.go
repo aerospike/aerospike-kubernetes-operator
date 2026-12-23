@@ -458,7 +458,7 @@ func validateVersionChange(oldObject, newObject *asdbv1.AerospikeCluster) error 
 	// The lib's upgrade check needs a config schema for both versions, so it is skipped
 	// when either version runs without one. Otherwise each version is passed as resolved:
 	//   - unchanged, and the lib rejects it as before if it has no schema for it,
-	//   - as the server build, when a config schema image provides its schema, or
+	//   - as its server image tag's key, when a config schema image provides its schema, or
 	//   - as the fallback schema's version.
 	// Passing the fallback's version gives the same result as the real one: a fallback
 	// stays within the major version, and the lib's upgrade-jump rules only concern
@@ -482,8 +482,8 @@ func resolveConfigSchema(
 	schema := configschema.Resolve(cluster.Spec.Image, version, cluster.Spec.ValidationPolicy)
 
 	switch {
-	case schema.FromImage:
-		return schema, admission.Warnings{configschema.ImageSchemaWarning(schema.SchemaVersion)}
+	case schema.Tag != "":
+		return schema, admission.Warnings{configschema.ImageSchemaWarning(schema.Tag)}
 	case schema.Skip:
 		return schema, admission.Warnings{fmt.Sprintf(
 			"aerospike server version %s has no config schema; aerospikeConfig is not validated and "+
@@ -1732,17 +1732,17 @@ func cgroupMemTrackingWarning(version string, conf map[string]interface{}) admis
 // asdbv1.PreviewFeatureVersions, on a cluster that runs the server version; schema is how
 // that version's config is checked. The name is admitted, with the returned warning, when
 // the version runs without a config schema or a config schema image provides the schema
-// of its build, since such a build can bring preview features this operator does not
-// know. A cluster validated against a built-in or a fallback schema gets no relaxation,
+// of its server image tag, since such a build can bring preview features this operator
+// does not know. A cluster validated against a built-in or a fallback schema gets no relaxation,
 // so an unknown name is rejected.
 func validateUnknownPreviewFeature(
 	name, version string, schema configschema.SchemaResolution,
 ) (warning string, err error) {
-	if schema.FromImage {
+	if schema.Tag != "" {
 		return fmt.Sprintf(
 			"preview feature %q is not known to this operator; passing it to the server unchecked because "+
-				"server build %s is validated against the config schema from its config schema image",
-			name, schema.SchemaVersion,
+				"server image tag %s is validated against the config schema from its config schema image",
+			name, schema.Tag,
 		), nil
 	}
 

@@ -75,8 +75,8 @@ tests:
           path: spec.template.spec.containers[0].env[?(@.name == "AEROSPIKE_CONFIG_SCHEMA_DIR")].value
           value: /etc/aerospike/schemas
 
-  # Each image's files are named after its build, so images of two builds of one server
-  # version share the volume without overwriting each other.
+  # Each image's files are named after exact server image tags, so several images share
+  # the volume without overwriting each other.
   - it: adds one init container per schema image, all copying into the same volume
     set:
       schemaImages:
@@ -102,17 +102,6 @@ tests:
           path: spec.template.spec.initContainers[1].imagePullPolicy
           value: Always
 
-  # The build comes from the file names, so the tag can be anything, such as a
-  # per-architecture test tag.
-  - it: accepts any image tag
-    set:
-      schemaImages:
-        - repository: aerospike/aerospike-config-schema
-          tag: 8.3.0.0-17-gcac8d417d-amd64
-    asserts:
-      - equal:
-          path: spec.template.spec.initContainers[0].image
-          value: aerospike/aerospike-config-schema:8.3.0.0-17-gcac8d417d-amd64
 
   - it: rejects a schema image without a tag
     set:
