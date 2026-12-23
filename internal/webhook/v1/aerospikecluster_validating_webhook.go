@@ -250,7 +250,7 @@ func (acv *AerospikeClusterCustomValidator) ValidateUpdate(_ context.Context,
 		return warnings, vErr
 	}
 
-	if err := validateImageUpdate(oldObject.Spec.Image, aerospikeCluster.Spec.Image); err != nil {
+	if err := validateImageUpdate(&oldObject.Spec, &aerospikeCluster.Spec); err != nil {
 		return warnings, err
 	}
 
@@ -283,6 +283,12 @@ func (acv *AerospikeClusterCustomValidator) ValidateUpdate(_ context.Context,
 	// Block single-step TLS + PKIOnly update
 	if err := validateTLSAndPKIOnlyUpdate(
 		&oldObject.Spec, &aerospikeCluster.Spec, &aerospikeCluster.Status,
+	); err != nil {
+		return warnings, err
+	}
+
+	if err := validateEnforceFIPSAndPKIOnlyUpdate(
+		&oldObject.Spec, &aerospikeCluster.Spec, &oldObject.Status,
 	); err != nil {
 		return warnings, err
 	}
@@ -552,6 +558,21 @@ func validate(aslog logr.Logger, cluster *asdbv1.AerospikeCluster) (admission.Wa
 		return warnings, err
 	}
 
+	err = validateEnforceFIPS(&cluster.Spec)
+	if err != nil {
+		return warnings, err
+	}
+
+	// Racks can't override network, so the cluster config is enough.
+	warns, err = validation.ValidateTLSProtocolsMode(
+		asdbv1.IsFIPSEnforced(&cluster.Spec), cluster.Spec.AerospikeConfig.Value,
+	)
+	warnings = append(warnings, warns...)
+
+	if err != nil {
+		return warnings, err
+	}
+
 	// Validate MaxUnavailable for PodDisruptionBudget.
 	// Must run after validateAerospikeConfig so that replication-factor values have
 	// already been schema-validated (e.g. zero or negative RF is caught first).
@@ -643,13 +664,65 @@ func validateAccessControlUpdate(
 	return validateUsersAuthModeUpdate(oldUsers, newUsers)
 }
 
-func validateImageUpdate(oldImage, newImage string) error {
-	if isEnterprise(oldImage) && asdbv1.IsFederal(newImage) {
-		return fmt.Errorf("enterprise to federal edition upgrade is not supported")
+// validateImageUpdate checks an image change between the enterprise and federal editions.
+// It returns nil for any other image change.
+func validateImageUpdate(oldSpec, newSpec *asdbv1.AerospikeClusterSpec) error {
+	oldImage := oldSpec.Image
+	newImage := newSpec.Image
+
+	// Moving to federal is allowed only from a UBI image with enforce-fips true.
+	// A federal to enterprise upgrade leaves the cluster in this state.
+	// So going back to federal works both during that upgrade and after it completes.
+	// A cluster created as UBI with enforce-fips true can also move to federal.
+	// validateEnforceFIPS allows enforce-fips true only on a UBI image, so checking enforce-fips is enough.
+	if asdbv1.IsEnterprise(oldImage) && asdbv1.IsFederal(newImage) && !asdbv1.IsFIPSEnforced(oldSpec) {
+		return fmt.Errorf(
+			"enterprise to federal edition upgrade is allowed only from a UBI image with service.%s set to true",
+			asdbv1.ConfKeyEnforceFIPS,
+		)
 	}
 
-	if asdbv1.IsFederal(oldImage) && isEnterprise(newImage) {
-		return fmt.Errorf("federal to enterprise edition upgrade is not supported")
+	if asdbv1.IsFederal(oldImage) && asdbv1.IsEnterprise(newImage) {
+		return validateFederalToEnterpriseUpdate(newSpec)
+	}
+
+	return nil
+}
+
+// validateFederalToEnterpriseUpdate allows a federal to enterprise image change only to a UBI image
+// with service.enforce-fips set to true. The federal image always runs in FIPS mode.
+// Only the UBI enterprise image can run in FIPS mode.
+func validateFederalToEnterpriseUpdate(newSpec *asdbv1.AerospikeClusterSpec) error {
+	if !asdbv1.IsUBIImage(newSpec.Image) {
+		return fmt.Errorf(
+			"federal to enterprise edition upgrade requires a UBI image (image name containing %q)",
+			asdbv1.UBIRepoSuffix,
+		)
+	}
+
+	if !asdbv1.IsFIPSEnforced(newSpec) {
+		return fmt.Errorf(
+			"federal to enterprise edition upgrade is allowed only in FIPS mode: set service.%s to true",
+			asdbv1.ConfKeyEnforceFIPS,
+		)
+	}
+
+	return nil
+}
+
+// validateEnforceFIPS allows service.enforce-fips true only with a UBI enterprise image.
+// Other enterprise images have no FIPS module, so the server would not start.
+// Federal images ignore enforce-fips, so any value is allowed.
+func validateEnforceFIPS(spec *asdbv1.AerospikeClusterSpec) error {
+	if asdbv1.IsFederal(spec.Image) || asdbv1.IsUBIImage(spec.Image) {
+		return nil
+	}
+
+	if asdbv1.IsFIPSEnforced(spec) {
+		return fmt.Errorf(
+			"service.%s can be true only with a UBI enterprise image (image name containing %q)",
+			asdbv1.ConfKeyEnforceFIPS, asdbv1.UBIRepoSuffix,
+		)
 	}
 
 	return nil
@@ -1338,7 +1411,8 @@ func podsLeavingFirstRack(cluster *asdbv1.AerospikeCluster) int32 {
 	return min(cluster.Spec.RackConfig.GetRevisionUpdateBatchCount(firstRackSize), firstRackSize)
 }
 
-// TODO: FIX
+// validateAccessControl checks the roles and users in spec.aerospikeAccessControl.
+// It also checks that the Enterprise server version supports PKIOnly users.
 func validateAccessControl(_ logr.Logger, cluster *asdbv1.AerospikeCluster) error {
 	if _, err := asdbv1.IsAerospikeAccessControlValid(&cluster.Spec); err != nil {
 		return err
@@ -1439,6 +1513,7 @@ func validateRackConfig(aslog logr.Logger, cluster *asdbv1.AerospikeCluster,
 	rackMap := map[int]bool{}
 	migrateFillDelaySet := sets.Set[uint32]{}
 	advertiseIPv6Set := sets.Set[bool]{}
+	enforceFIPSSet := sets.Set[bool]{}
 
 	var racksBlockedFromRoster int
 
@@ -1529,6 +1604,11 @@ func validateRackConfig(aslog logr.Logger, cluster *asdbv1.AerospikeCluster,
 
 		advertiseIPv6Set.Insert(asdbv1.GetAdvertiseIPv6(&rack.AerospikeConfig))
 
+		// An unset enforce-fips counts as false.
+		serviceConf, _ := rack.AerospikeConfig.Value[asdbv1.ConfKeyService].(map[string]interface{})
+		enforceFIPS, _ := serviceConf[asdbv1.ConfKeyEnforceFIPS].(bool)
+		enforceFIPSSet.Insert(enforceFIPS)
+
 		if asdbv1.GetBool(rack.ForceBlockFromRoster) {
 			racksBlockedFromRoster++
 		}
@@ -1546,6 +1626,10 @@ func validateRackConfig(aslog logr.Logger, cluster *asdbv1.AerospikeCluster,
 	// A mixed value would advertise IPv6 from some nodes only, leaving IPv6 clients a partial cluster.
 	if advertiseIPv6Set.Len() > 1 {
 		return warnings, fmt.Errorf("advertise-ipv6 value should be same across all racks")
+	}
+
+	if enforceFIPSSet.Len() > 1 {
+		return warnings, fmt.Errorf("%s value should be same across all racks", asdbv1.ConfKeyEnforceFIPS)
 	}
 
 	// Validate batch upgrade/restart param
@@ -2619,18 +2703,13 @@ func validateRequiredFileStorageForAerospikeConfig(
 	return nil
 }
 
-// isEnterprise indicates if aerospike image is enterprise
-func isEnterprise(image string) bool {
-	return strings.Contains(strings.ToLower(image), "enterprise")
-}
-
 func validateImage(spec *asdbv1.AerospikeClusterSpec) error {
 	if spec.Image == "" {
 		return fmt.Errorf("spec.image cannot be empty")
 	}
 
 	// Validate image type. Only enterprise and federal image allowed for now.
-	if !isEnterprise(spec.Image) && !asdbv1.IsFederal(spec.Image) {
+	if !asdbv1.IsEnterprise(spec.Image) && !asdbv1.IsFederal(spec.Image) {
 		return fmt.Errorf("image %q is not supported: only Enterprise and Federal editions are allowed", spec.Image)
 	}
 
@@ -3339,7 +3418,7 @@ func validateUsersAuthModeUpdate(oldUsers, newUsers []asdbv1.AerospikeUserSpec) 
 }
 
 func validatePKIAuthSupportForEE(spec *asdbv1.AerospikeClusterSpec) error {
-	if !isEnterprise(spec.Image) {
+	if !asdbv1.IsEnterprise(spec.Image) {
 		return nil
 	}
 
@@ -3408,6 +3487,47 @@ func validateTLSAndPKIOnlyUpdate(oldSpec, newSpec *asdbv1.AerospikeClusterSpec,
 			return fmt.Errorf("cannot enable PKIOnly authMode while TLS rollout is in progress; " +
 				"wait for TLS to be fully deployed first")
 		}
+	}
+
+	return nil
+}
+
+// validateEnforceFIPSAndPKIOnlyUpdate blocks turning on enforce-fips and changing users to PKIOnly in a single update.
+// It also blocks turning on enforce-fips before the operator has applied an earlier change to PKIOnly.
+func validateEnforceFIPSAndPKIOnlyUpdate(oldSpec, newSpec *asdbv1.AerospikeClusterSpec,
+	oldStatus *asdbv1.AerospikeClusterStatus) error {
+	if asdbv1.IsFIPSEnforced(oldSpec) || !asdbv1.IsFIPSEnforced(newSpec) {
+		return nil
+	}
+
+	newUsers := asdbv1.GetUsersFromSpec(newSpec)
+
+	// changesToPKIOnly checks if any user changes from Internal to PKIOnly.
+	changesToPKIOnly := func(accessControl *asdbv1.AerospikeAccessControlSpec) bool {
+		if accessControl == nil {
+			return false
+		}
+
+		for idx := range accessControl.Users {
+			user := &accessControl.Users[idx]
+			if asdbv1.IsAuthModeInternal(user.AuthMode) &&
+				newUsers[user.Name].AuthMode == asdbv1.AerospikeAuthModePKIOnly {
+				return true
+			}
+		}
+
+		return false
+	}
+
+	// Block enforce-fips if a user is PKIOnly in the new spec but still Internal in:
+	// 1. the old spec: both changes are in the same update.
+	// 2. the old status: the operator has not applied the earlier PKIOnly change yet.
+	if changesToPKIOnly(oldSpec.AerospikeAccessControl) || changesToPKIOnly(oldStatus.AerospikeAccessControl) {
+		return fmt.Errorf(
+			"cannot set service.%s to true and change users to PKIOnly authMode in a single update; "+
+				"first change all users to PKIOnly and wait for the rollout to complete, then set service.%s to true",
+			asdbv1.ConfKeyEnforceFIPS, asdbv1.ConfKeyEnforceFIPS,
+		)
 	}
 
 	return nil

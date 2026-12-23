@@ -29,6 +29,10 @@ var tlsVersionBits = map[string]uint8{
 // from protocols, so two values that both accept a FIPS version only connect through one.
 const fipsTLSVersions = 4 | 8
 
+// legacyTLSVersions are TLS 1.0 and 1.1, which FIPS mode ignores.
+// 1 | 2 sets both bits, so the value is 3 (binary 0011).
+const legacyTLSVersions = 1 | 2
+
 // getTLSVersionsFromProtocols returns the TLS versions a protocols value accepts, read the way the server
 // reads it: entries are applied in order to an empty list, an entry with a + or - prefix adds or removes its
 // versions, and one without sets the list, which is allowed only while the list is empty. Empty entries are
@@ -111,6 +115,44 @@ func validateTLSProtocols(conf map[string]interface{}) error {
 	}
 
 	return nil
+}
+
+// ValidateTLSProtocolsMode checks protocols values in FIPS mode. Set fips when service.enforce-fips is true;
+// without it, nothing is checked.
+//
+// FIPS mode ignores TLSv1 and TLSv1.1:
+//   - "TLSv1.1" is an error, as no version is left.
+//   - "TLSv1.1,+TLSv1.2" gives a warning, as the server uses TLSv1.2 only.
+//
+// It skips a value with a name it doesn't know, such as "TLSv1.4", and leaves that to the server.
+// It also skips a value with a missing + or - prefix, which validateTLSProtocols rejects.
+func ValidateTLSProtocolsMode(fips bool, conf map[string]interface{}) (warnings []string, err error) {
+	if !fips {
+		return nil, nil
+	}
+
+	for name, protocols := range GetTLSProtocols(conf) {
+		versions, known, parseErr := getTLSVersionsFromProtocols(protocols)
+		if !known || parseErr != nil {
+			continue
+		}
+
+		// versions&fipsTLSVersions keeps only the TLS 1.2 and 1.3 bits.
+		// 0 means neither is set, so nothing is left once FIPS drops TLS 1.0 and 1.1.
+		if versions&fipsTLSVersions == 0 {
+			return warnings, fmt.Errorf("tls %q: protocols %q leave none that FIPS mode allows - use TLSv1.2 "+
+				"or TLSv1.3", name, protocols)
+		}
+
+		// versions&legacyTLSVersions keeps only the TLS 1.0 and 1.1 bits.
+		// Not 0 means at least one is set, and FIPS will ignore it.
+		if versions&legacyTLSVersions != 0 {
+			warnings = append(warnings, fmt.Sprintf("tls %q: TLSv1 and TLSv1.1 are ignored in FIPS mode, "+
+				"so protocols %q runs without them", name, protocols))
+		}
+	}
+
+	return warnings, nil
 }
 
 // ShareTLSVersion reports whether nodes on protocols values a and b can connect. When both accept TLS 1.2 or

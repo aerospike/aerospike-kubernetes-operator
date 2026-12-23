@@ -115,9 +115,13 @@ const (
 	ConfKeyServiceMaxBackupThreads    = "max-backup-threads"
 	ConfKeyServiceMaxRestoreThreads   = "max-restore-threads"
 	ConfKeyAdvertiseIPv6              = "advertise-ipv6"
+	ConfKeyEnforceFIPS                = "enforce-fips"
 
 	// Defaults.
 	DefaultWorkDirectory = "/opt/aerospike"
+
+	// UBIRepoSuffix marks UBI enterprise images, e.g. aerospike/aerospike-server-enterprise-ubi:8.2.1.0.
+	UBIRepoSuffix = "enterprise-ubi"
 )
 
 const (
@@ -895,6 +899,46 @@ func IsPathParentOrSame(dir1, dir2 string) bool {
 // IsFederal indicates if the image is a federal image.
 func IsFederal(image string) bool {
 	return strings.Contains(strings.ToLower(image), "federal")
+}
+
+// IsEnterprise indicates if the image is an enterprise image, including UBI.
+func IsEnterprise(image string) bool {
+	return strings.Contains(strings.ToLower(image), "enterprise")
+}
+
+// IsUBIImage indicates if the image is a UBI enterprise image, e.g. aerospike/aerospike-server-enterprise-ubi:8.2.1.0.
+func IsUBIImage(image string) bool {
+	return strings.Contains(strings.ToLower(image), UBIRepoSuffix)
+}
+
+// IsFIPSEnforced indicates if service.enforce-fips is true in the rack configs.
+// The webhook requires the same enforce-fips value in all racks.
+// Rack configs hold the cluster config merged with the rack overrides.
+// The cluster config is checked only when there are no racks.
+// Such nodes run in FIPS mode, where the server rejects password logins.
+func IsFIPSEnforced(spec *AerospikeClusterSpec) bool {
+	configs := make([]map[string]interface{}, 0, len(spec.RackConfig.Racks)+1)
+
+	for idx := range spec.RackConfig.Racks {
+		configs = append(configs, spec.RackConfig.Racks[idx].AerospikeConfig.Value)
+	}
+
+	if len(configs) == 0 && spec.AerospikeConfig != nil {
+		configs = append(configs, spec.AerospikeConfig.Value)
+	}
+
+	for _, config := range configs {
+		serviceConf, ok := config[ConfKeyService].(map[string]interface{})
+		if !ok {
+			continue
+		}
+
+		if enforce, _ := serviceConf[ConfKeyEnforceFIPS].(bool); enforce {
+			return true
+		}
+	}
+
+	return false
 }
 
 func GetClientAuthMode(authMode AerospikeAuthMode) as.AuthMode {

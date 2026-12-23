@@ -26,13 +26,29 @@ const (
 	tls13ServerVersion = "8.2.1.0"
 )
 
-// createTLSProtocolsCluster creates a TLS cluster on a server that accepts TLSv1.3, with the given protocols.
-func createTLSProtocolsCluster(ctx context.Context, nsName types.NamespacedName, protocols string) error {
-	aeroCluster := testCluster.CreateBasicTLSCluster(nsName, 2)
-	aeroCluster.Spec.Image = testutil.GetEnterpriseImage(tls13ServerVersion)
+// createTLSProtocolsCluster creates the cluster from newTLSProtocolsCluster.
+func createTLSProtocolsCluster(ctx context.Context, nsName types.NamespacedName, protocols string, fips bool) error {
+	return envtests.K8sClient.Create(ctx, newTLSProtocolsCluster(nsName, protocols, fips))
+}
+
+// newTLSProtocolsCluster returns a TLS cluster on a server that accepts TLSv1.3, with the given protocols.
+// With fips, it uses a PKIOnly cluster on the UBI image and sets service.enforce-fips to true.
+func newTLSProtocolsCluster(nsName types.NamespacedName, protocols string, fips bool) *asdbv1.AerospikeCluster {
+	var aeroCluster *asdbv1.AerospikeCluster
+
+	if fips {
+		aeroCluster = testCluster.CreatePKIAuthEnabledCluster(nsName, 2)
+		aeroCluster.Spec.Image = testutil.BaseEnterpriseImage + "-ubi:" + tls13ServerVersion
+		serviceConf := aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyService].(map[string]interface{})
+		serviceConf[asdbv1.ConfKeyEnforceFIPS] = true
+	} else {
+		aeroCluster = testCluster.CreateBasicTLSCluster(nsName, 2)
+		aeroCluster.Spec.Image = testutil.GetEnterpriseImage(tls13ServerVersion)
+	}
+
 	setTLSProtocols(aeroCluster.Spec.AerospikeConfig, protocols)
 
-	return envtests.K8sClient.Create(ctx, aeroCluster)
+	return aeroCluster
 }
 
 // setTLSProtocols sets protocols on the first tls block of conf, or removes it for the default.
@@ -64,7 +80,7 @@ var _ = Describe("TLS protocols webhook validation", func() {
 	// wantMsg is empty for a value the server starts with.
 	DescribeTable("protocols on create",
 		func(protocols, wantMsg string) {
-			err := createTLSProtocolsCluster(ctx, nsName, protocols)
+			err := createTLSProtocolsCluster(ctx, nsName, protocols, false)
 			if wantMsg == "" {
 				Expect(err).ToNot(HaveOccurred())
 				return
@@ -90,11 +106,103 @@ var _ = Describe("TLS protocols webhook validation", func() {
 			`entry "TLSv1.1" needs a + or - prefix`),
 	)
 
-	// The cluster is created with oldSpec, status is set to applied (the value nodes last ran), and the spec
-	// is then updated to newSpec.
-	DescribeTable("protocols update",
-		func(applied, oldSpec, newSpec string, wantErr bool) {
-			Expect(createTLSProtocolsCluster(ctx, nsName, oldSpec)).To(Succeed())
+	// FIPS mode ignores TLSv1 and TLSv1.1. Outside it, these values aren't checked. An empty wantMsg means the
+	// value is accepted.
+	DescribeTable("protocols by FIPS mode",
+		func(fips bool, protocols, wantMsg string) {
+			err := createTLSProtocolsCluster(ctx, nsName, protocols, fips)
+			if wantMsg == "" {
+				Expect(err).ToNot(HaveOccurred())
+				return
+			}
+
+			Expect(err).To(HaveOccurred())
+			envtests.NewStatusErrorMatcher().
+				WithMessageSubstrings(testutil.WebhookErrorPrefix, wantMsg).
+				Validate(err)
+		},
+		Entry("FIPS rejects TLSv1.1 only", true, "TLSv1.1", "leave none that FIPS mode allows"),
+		Entry("FIPS rejects TLSv1 and TLSv1.1", true, "TLSv1,+TLSv1.1", "leave none that FIPS mode allows"),
+		Entry("FIPS rejects an empty list", true, "TLSv1.2,-TLSv1.2", "leave none that FIPS mode allows"),
+		Entry("FIPS rejects SSLv3 only", true, "SSLv3", "leave none that FIPS mode allows"),
+		// The server reads only up to the first space, so it sees "TLSv1.1".
+		Entry("FIPS rejects TLSv1.1 with TLSv1.2 after a space", true, "TLSv1.1 +TLSv1.2",
+			"leave none that FIPS mode allows"),
+		Entry("FIPS allows TLSv1.1 with TLSv1.3", true, "TLSv1.1,+TLSv1.3", ""),
+		Entry("FIPS allows TLSv1.1 with TLSv1.2", true, "TLSv1.1,+TLSv1.2", ""),
+		Entry("FIPS allows TLSv1.2", true, "TLSv1.2", ""),
+		Entry("FIPS allows TLSv1.3", true, "TLSv1.3", ""),
+		Entry("FIPS allows the default", true, tlsProtocolsA, ""),
+		Entry("non-FIPS allows TLSv1.1 only", false, "TLSv1.1", ""),
+		Entry("non-FIPS allows TLSv1.1 with TLSv1.3", false, "TLSv1.1,+TLSv1.3", ""),
+		Entry("non-FIPS allows TLSv1.2 with TLSv1.3", false, tlsProtocolsB, ""),
+		Entry("non-FIPS allows TLSv1.3", false, tlsProtocolsC, ""),
+	)
+
+	It("rejects TLSv1.1 only when enforce-fips is set only in the racks", func() {
+		aeroCluster := newTLSProtocolsCluster(nsName, "TLSv1.1", true)
+
+		serviceConf := aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyService].(map[string]interface{})
+		delete(serviceConf, asdbv1.ConfKeyEnforceFIPS)
+
+		aeroCluster.Spec.RackConfig.Racks = []asdbv1.Rack{
+			{ID: 1, InputAerospikeConfig: enforceFIPSRackConfig()},
+			{ID: 2, InputAerospikeConfig: enforceFIPSRackConfig()},
+		}
+
+		err := envtests.K8sClient.Create(ctx, aeroCluster)
+		Expect(err).To(HaveOccurred())
+		envtests.NewStatusErrorMatcher().
+			WithMessageSubstrings(testutil.WebhookErrorPrefix, "leave none that FIPS mode allows").
+			Validate(err)
+	})
+
+	// The webhook warns when FIPS mode will ignore TLSv1 or TLSv1.1 in protocols.
+	DescribeTable("FIPS mode warning",
+		func(fips bool, protocols string, wantWarn bool) {
+			envtests.GlobalWarnings.Reset()
+
+			aeroCluster := newTLSProtocolsCluster(nsName, protocols, fips)
+			Expect(envtests.WarningK8sClient.Create(ctx, aeroCluster)).To(Succeed())
+
+			warning := ContainElement(ContainSubstring("TLSv1 and TLSv1.1 are ignored in FIPS mode"))
+			if wantWarn {
+				Expect(envtests.GlobalWarnings.Warnings).To(warning)
+			} else {
+				Expect(envtests.GlobalWarnings.Warnings).NotTo(warning)
+			}
+		},
+		Entry("warns for FIPS with TLSv1.1 and TLSv1.3", true, "TLSv1.1,+TLSv1.3", true),
+		Entry("warns for FIPS with all", true, "all", true),
+		Entry("doesn't warn for FIPS with TLSv1.2", true, "TLSv1.2", false),
+		Entry("doesn't warn outside FIPS with TLSv1.1 and TLSv1.2", false, "TLSv1.1,+TLSv1.2", false),
+	)
+
+	// The cluster is created with oldSpec, then the spec is updated to newSpec, which the server refuses.
+	DescribeTable("protocols update to a value the server refuses",
+		func(fips bool, oldSpec, newSpec, wantMsg string) {
+			Expect(createTLSProtocolsCluster(ctx, nsName, oldSpec, fips)).To(Succeed())
+
+			current, err := testCluster.GetCluster(envtests.K8sClient, ctx, nsName)
+			Expect(err).ToNot(HaveOccurred())
+
+			setTLSProtocols(current.Spec.AerospikeConfig, newSpec)
+
+			err = envtests.K8sClient.Update(ctx, current)
+			Expect(err).To(HaveOccurred())
+			envtests.NewStatusErrorMatcher().
+				WithMessageSubstrings(testutil.WebhookErrorPrefix, wantMsg).
+				Validate(err)
+		},
+		Entry("FIPS rejects TLSv1.2 to TLSv1.1", true, "TLSv1.2", "TLSv1.1",
+			"leave none that FIPS mode allows"),
+	)
+
+	// updateTLSProtocols returns a table body. The cluster is created with oldSpec, status is set to applied
+	// (the value nodes last ran), and the spec is then updated to newSpec.
+	updateTLSProtocols := func(fips bool) func(applied, oldSpec, newSpec string, wantErr bool) {
+		return func(applied, oldSpec, newSpec string, wantErr bool) {
+			Expect(createTLSProtocolsCluster(ctx, nsName, oldSpec, fips)).To(Succeed())
 
 			current, err := testCluster.GetCluster(envtests.K8sClient, ctx, nsName)
 			Expect(err).ToNot(HaveOccurred())
@@ -128,7 +236,10 @@ var _ = Describe("TLS protocols webhook validation", func() {
 			envtests.NewStatusErrorMatcher().
 				WithMessageSubstrings(testutil.WebhookErrorPrefix, "share no TLS version").
 				Validate(err)
-		},
+		}
+	}
+
+	DescribeTable("protocols update", updateTLSProtocols(false),
 		Entry("allows A to B", tlsProtocolsA, tlsProtocolsA, tlsProtocolsB, false),
 		Entry("allows B to C", tlsProtocolsB, tlsProtocolsB, tlsProtocolsC, false),
 		Entry("allows C to B", tlsProtocolsC, tlsProtocolsC, tlsProtocolsB, false),
@@ -144,12 +255,16 @@ var _ = Describe("TLS protocols webhook validation", func() {
 		Entry("rejects all to C", "all", "all", tlsProtocolsC, true),
 		Entry("rejects C to A while B to C rolls out", tlsProtocolsB, tlsProtocolsC, tlsProtocolsA, true),
 		Entry("rejects B to C while A to B rolls out", tlsProtocolsA, tlsProtocolsB, tlsProtocolsC, true),
+		Entry("rejects a change sharing only TLS 1.1", "TLSv1.1,+TLSv1.3", "TLSv1.1,+TLSv1.3", "all", true),
+	)
+
+	DescribeTable("protocols update in FIPS mode", updateTLSProtocols(true),
 		Entry("rejects a change sharing only TLS 1.1, which FIPS mode ignores",
 			"TLSv1.1,+TLSv1.3", "TLSv1.1,+TLSv1.3", "all", true),
 	)
 
 	It("rejects rolling back to 8.2.0 while protocols names TLSv1.3", func() {
-		Expect(createTLSProtocolsCluster(ctx, nsName, "TLSv1.2,+tlsv1.3")).To(Succeed())
+		Expect(createTLSProtocolsCluster(ctx, nsName, "TLSv1.2,+tlsv1.3", false)).To(Succeed())
 
 		current, err := testCluster.GetCluster(envtests.K8sClient, ctx, nsName)
 		Expect(err).ToNot(HaveOccurred())

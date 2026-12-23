@@ -141,3 +141,255 @@ func TestValidateRevisionUpdateBatchSize(t *testing.T) {
 		})
 	}
 }
+
+// TestValidateImageUpdateToFederal checks that moving to federal is allowed
+// only from a UBI image with enforce-fips true.
+func TestValidateImageUpdateToFederal(t *testing.T) {
+	const (
+		federal = "aerospike/aerospike-server-federal:8.2.0.0"
+		ubuntu  = "aerospike/aerospike-server-enterprise:8.2.1.0"
+		ubi     = "aerospike/aerospike-server-enterprise-ubi:8.2.1.0"
+	)
+
+	spec := func(image string, enforce bool) *asdbv1.AerospikeClusterSpec {
+		service := map[string]interface{}{}
+		if enforce {
+			service[asdbv1.ConfKeyEnforceFIPS] = true
+		}
+
+		return &asdbv1.AerospikeClusterSpec{
+			Image:           image,
+			AerospikeConfig: &asdbv1.AerospikeConfigSpec{Value: map[string]interface{}{asdbv1.ConfKeyService: service}},
+		}
+	}
+
+	tests := []struct {
+		name     string
+		oldImage string
+		enforce  bool
+		wantErr  bool
+	}{
+		{name: "UBI with enforce-fips", oldImage: ubi, enforce: true},
+		{name: "UBI without enforce-fips", oldImage: ubi, wantErr: true},
+		{name: "non-UBI without enforce-fips", oldImage: ubuntu, wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateImageUpdate(spec(tc.oldImage, tc.enforce), spec(federal, false))
+			if (err != nil) != tc.wantErr {
+				t.Errorf("validateImageUpdate() error = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// TestValidateImageUpdateFromFederal checks that moving from federal is allowed
+// only to a UBI image with enforce-fips true.
+func TestValidateImageUpdateFromFederal(t *testing.T) {
+	const (
+		federal = "aerospike/aerospike-server-federal:8.2.0.0"
+		ubuntu  = "aerospike/aerospike-server-enterprise:8.2.1.0"
+		ubi     = "aerospike/aerospike-server-enterprise-ubi:8.2.1.0"
+	)
+
+	spec := func(image string, enforce bool) *asdbv1.AerospikeClusterSpec {
+		service := map[string]interface{}{}
+		if enforce {
+			service[asdbv1.ConfKeyEnforceFIPS] = true
+		}
+
+		return &asdbv1.AerospikeClusterSpec{
+			Image:           image,
+			AerospikeConfig: &asdbv1.AerospikeConfigSpec{Value: map[string]interface{}{asdbv1.ConfKeyService: service}},
+		}
+	}
+
+	tests := []struct {
+		name     string
+		newImage string
+		enforce  bool
+		wantErr  bool
+	}{
+		{name: "UBI with enforce-fips", newImage: ubi, enforce: true},
+		{name: "UBI without enforce-fips", newImage: ubi, wantErr: true},
+		{name: "non-UBI with enforce-fips", newImage: ubuntu, enforce: true, wantErr: true},
+		{name: "non-UBI without enforce-fips", newImage: ubuntu, wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateImageUpdate(spec(federal, false), spec(tc.newImage, tc.enforce))
+			if (err != nil) != tc.wantErr {
+				t.Errorf("validateImageUpdate() error = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// TestValidateEnforceFIPSAndPKIOnlyUpdate checks that enforce-fips cannot be turned on
+// in the same update that changes users from Internal to PKIOnly,
+// or before the operator has applied that change.
+func TestValidateEnforceFIPSAndPKIOnlyUpdate(t *testing.T) {
+	const (
+		pkiOnly  = asdbv1.AerospikeAuthModePKIOnly
+		internal = asdbv1.AerospikeAuthModeInternal
+	)
+
+	users := func(admin, app asdbv1.AerospikeAuthMode) []asdbv1.AerospikeUserSpec {
+		return []asdbv1.AerospikeUserSpec{{Name: "admin", AuthMode: admin}, {Name: "app", AuthMode: app}}
+	}
+
+	spec := func(enforce bool, users []asdbv1.AerospikeUserSpec) *asdbv1.AerospikeClusterSpec {
+		return &asdbv1.AerospikeClusterSpec{
+			AerospikeConfig: &asdbv1.AerospikeConfigSpec{Value: map[string]interface{}{
+				asdbv1.ConfKeyService: map[string]interface{}{asdbv1.ConfKeyEnforceFIPS: enforce},
+			}},
+			AerospikeAccessControl: &asdbv1.AerospikeAccessControlSpec{Users: users},
+		}
+	}
+
+	withoutAccessControl := spec(false, nil)
+	withoutAccessControl.AerospikeAccessControl = nil
+
+	tests := []struct {
+		oldSpec     *asdbv1.AerospikeClusterSpec
+		newSpec     *asdbv1.AerospikeClusterSpec
+		name        string
+		statusUsers []asdbv1.AerospikeUserSpec
+		wantErr     bool
+	}{
+		{
+			name:    "users still Internal in status",
+			oldSpec: spec(false, users(pkiOnly, pkiOnly)), newSpec: spec(true, users(pkiOnly, pkiOnly)),
+			statusUsers: users(internal, internal), wantErr: true,
+		},
+		{
+			name:    "users without authMode in status",
+			oldSpec: spec(false, users(pkiOnly, pkiOnly)), newSpec: spec(true, users(pkiOnly, pkiOnly)),
+			statusUsers: users("", ""), wantErr: true,
+		},
+		{
+			name:    "one user still Internal in status",
+			oldSpec: spec(false, users(pkiOnly, pkiOnly)), newSpec: spec(true, users(pkiOnly, pkiOnly)),
+			statusUsers: users(pkiOnly, internal), wantErr: true,
+		},
+		{
+			name:    "users PKIOnly in status",
+			oldSpec: spec(false, users(pkiOnly, pkiOnly)), newSpec: spec(true, users(pkiOnly, pkiOnly)),
+			statusUsers: users(pkiOnly, pkiOnly),
+		},
+		{
+			name:    "all users changed to PKIOnly",
+			oldSpec: spec(false, users(internal, internal)), newSpec: spec(true, users(pkiOnly, pkiOnly)), wantErr: true,
+		},
+		{
+			name:    "users without authMode changed to PKIOnly",
+			oldSpec: spec(false, users("", "")), newSpec: spec(true, users(pkiOnly, pkiOnly)), wantErr: true,
+		},
+		{
+			name:    "one user changed to PKIOnly",
+			oldSpec: spec(false, users(pkiOnly, internal)), newSpec: spec(true, users(pkiOnly, pkiOnly)), wantErr: true,
+		},
+		{
+			name:    "users already PKIOnly, no users in status",
+			oldSpec: spec(false, users(pkiOnly, pkiOnly)), newSpec: spec(true, users(pkiOnly, pkiOnly)),
+		},
+		{
+			name:    "new PKIOnly user added",
+			oldSpec: spec(false, users(pkiOnly, pkiOnly)[:1]), newSpec: spec(true, users(pkiOnly, pkiOnly)),
+		},
+		{
+			name:    "Internal user removed",
+			oldSpec: spec(false, users(pkiOnly, internal)), newSpec: spec(true, users(pkiOnly, pkiOnly)[:1]),
+			statusUsers: users(pkiOnly, internal),
+		},
+		{
+			name:    "users changed to PKIOnly without enforce-fips",
+			oldSpec: spec(false, users(internal, internal)), newSpec: spec(false, users(pkiOnly, pkiOnly)),
+		},
+		{
+			name:    "enforce-fips already true",
+			oldSpec: spec(true, users(internal, internal)), newSpec: spec(true, users(pkiOnly, pkiOnly)),
+		},
+		{
+			name:    "no access control in the old spec",
+			oldSpec: withoutAccessControl, newSpec: spec(true, users(pkiOnly, pkiOnly)),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			oldStatus := &asdbv1.AerospikeClusterStatus{}
+			if tc.statusUsers != nil {
+				oldStatus.AerospikeAccessControl = &asdbv1.AerospikeAccessControlSpec{Users: tc.statusUsers}
+			}
+
+			err := validateEnforceFIPSAndPKIOnlyUpdate(tc.oldSpec, tc.newSpec, oldStatus)
+			if (err != nil) != tc.wantErr {
+				t.Errorf("validateEnforceFIPSAndPKIOnlyUpdate() error = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// TestValidatePKIAuthSupportForUBI checks that a UBI image gets the same
+// minimum version for PKIOnly users as other enterprise images.
+func TestValidatePKIAuthSupportForUBI(t *testing.T) {
+	tests := []struct {
+		name     string
+		image    string
+		authMode asdbv1.AerospikeAuthMode
+		wantErr  bool
+	}{
+		{name: "PKIOnly at minimum version", image: "aerospike/aerospike-server-enterprise-ubi:8.1.0.0",
+			authMode: asdbv1.AerospikeAuthModePKIOnly},
+		{name: "PKIOnly below minimum version", image: "aerospike/aerospike-server-enterprise-ubi:8.0.0.0",
+			authMode: asdbv1.AerospikeAuthModePKIOnly, wantErr: true},
+		{name: "Internal below minimum version", image: "aerospike/aerospike-server-enterprise-ubi:8.0.0.0",
+			authMode: asdbv1.AerospikeAuthModeInternal},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := &asdbv1.AerospikeClusterSpec{
+				Image: tc.image,
+				AerospikeAccessControl: &asdbv1.AerospikeAccessControlSpec{
+					Users: []asdbv1.AerospikeUserSpec{
+						{Name: asdbv1.AdminUsername, AuthMode: tc.authMode, Roles: []string{"sys-admin", "user-admin"}},
+					},
+				},
+			}
+
+			err := validatePKIAuthSupportForEE(spec)
+			if (err != nil) != tc.wantErr {
+				t.Errorf("validatePKIAuthSupportForEE() error = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// TestValidateImageEdition checks that the edition word is matched anywhere in the image,
+// so images that have it only in the registry, path or tag still pass.
+func TestValidateImageEdition(t *testing.T) {
+	tests := []struct {
+		image   string
+		wantErr bool
+	}{
+		{image: "aerospike/aerospike-server-enterprise:8.1.0.0", wantErr: false},
+		{image: "aerospike/aerospike-server-federal:8.1.0.0", wantErr: false},
+		{image: "harbor.corp/aerospike-enterprise/server:8.1.0.0", wantErr: false},
+		{image: "aerospike/aerospike-server:8.1.0.0-enterprise", wantErr: false},
+		{image: "registry.corp/federal/aerospike-server:8.1.0.0", wantErr: false},
+		{image: "aerospike/aerospike-server:8.1.0.0", wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.image, func(t *testing.T) {
+			err := validateImage(&asdbv1.AerospikeClusterSpec{Image: tc.image})
+			if (err != nil) != tc.wantErr {
+				t.Errorf("validateImage() error = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
+}

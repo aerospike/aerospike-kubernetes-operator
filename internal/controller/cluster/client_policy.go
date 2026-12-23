@@ -177,13 +177,13 @@ func (r *SingleClusterReconciler) getClientPolicy(ctx context.Context) *as.Clien
 	policy.Password = pass
 
 	// If admin user is present in status, use its auth mode
-	// Else if federal image, use PKI auth mode.
+	// Else if federal image or enforce-fips is set, use PKI auth mode.
 	// We can't use spec admin user because for EE the spec can have PKI or Internal but for new EE clusters,
 	// the authMode must be Internal always for the first time.
 	adminUser := asdbv1.GetAdminUserFromSpec(statusToSpec)
 	if adminUser != nil {
 		policy.AuthMode = asdbv1.GetClientAuthMode(adminUser.AuthMode)
-	} else if asdbv1.IsFederal(r.aeroCluster.Spec.Image) {
+	} else if asdbv1.IsFederal(r.aeroCluster.Spec.Image) || asdbv1.IsFIPSEnforced(&r.aeroCluster.Spec) {
 		policy.AuthMode = as.AuthModePKI
 	}
 
