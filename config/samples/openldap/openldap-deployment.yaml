@@ -18,11 +18,20 @@ spec:
         runAsNonRoot: true
         runAsUser: 1001
       initContainers:
-        # The image has no shell, so load the users with slapadd before slapd starts.
+        # Load the users before slapd starts. Kubernetes can run this again in the same pod,
+        # for example after a node reboot, and slapadd fails if the users already exist.
+        # So clear the old data first. The image has no shell, so this uses Python.
         - name: load-users
           image: docker.io/cleanstart/openldap:2.7.2
           imagePullPolicy: "Always"
-          command: ["slapadd", "-f", "/config/slapd.conf", "-l", "/config/users.ldif"]
+          command:
+            - python3
+            - -c
+            - |
+              import glob, os
+              for path in glob.glob("/data/*"):
+                  os.remove(path)
+              os.execvp("slapadd", ["slapadd", "-f", "/config/slapd.conf", "-l", "/config/users.ldif"])
           volumeMounts:
             - name: config
               mountPath: /config
