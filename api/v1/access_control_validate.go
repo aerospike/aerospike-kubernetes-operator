@@ -52,9 +52,15 @@ var PredefinedRoles = map[string]struct{}{
 	"write-masked":   {},
 }
 
-// backupRestoreRoles are predefined only on servers started with --preview backup-restore.
-// Their privileges are not in Privileges: the Go client has no privilege codes for them yet.
+// backupRestoreRoles are predefined roles that the server has only when started with --preview backup-restore.
 var backupRestoreRoles = map[string]struct{}{
+	"backup-admin":  {},
+	"restore-admin": {},
+}
+
+// backupRestorePrivileges are global-only privileges that the server has only when started with
+// --preview backup-restore.
+var backupRestorePrivileges = map[string]struct{}{
 	"backup-admin":  {},
 	"restore-admin": {},
 }
@@ -255,7 +261,7 @@ func isRoleSpecValid(
 
 			seenPrivileges[privilege] = true
 
-			if _, err := isPrivilegeValid(privilege, nsNames); err != nil {
+			if _, err := isPrivilegeValid(privilege, nsNames, previewFeatures); err != nil {
 				return false, fmt.Errorf(
 					"role '%s' has invalid privilege: %v", roleSpec.Name, err,
 				)
@@ -307,12 +313,23 @@ func isRoleNameValid(roleName string) (bool, error) {
 
 // Indicates if privilege is a valid privilege.
 // nsNames is the set of all logical namespace names present across all racks.
-func isPrivilegeValid(privilege string, nsNames sets.Set[string]) (bool, error) {
+func isPrivilegeValid(privilege string, nsNames sets.Set[string], previewFeatures []string) (bool, error) {
 	parts := strings.Split(privilege, ".")
 
-	_, ok := Privileges[parts[0]]
+	scopes, ok := Privileges[parts[0]]
 	if !ok {
-		return false, fmt.Errorf("invalid privilege %s", privilege)
+		if _, isBackupRestore := backupRestorePrivileges[parts[0]]; !isBackupRestore {
+			return false, fmt.Errorf("invalid privilege %s", privilege)
+		}
+
+		if !IsPreviewFeatureEnabled(previewFeatures, PreviewFeatureBackupRestore) {
+			return false, fmt.Errorf("privilege %s needs %q in spec.previewFeatures", privilege,
+				PreviewFeatureBackupRestore)
+		}
+
+		// Privilege codes below 10 carry no namespace or set on the wire, so a scope would be silently dropped.
+		// See canScope: https://github.com/aerospike/aerospike-client-go/blob/v8.11.0/privilege.go#L194-L196
+		scopes = []PrivilegeScope{Global}
 	}
 
 	nParts := len(parts)
@@ -323,8 +340,6 @@ func isPrivilegeValid(privilege string, nsNames sets.Set[string]) (bool, error) 
 
 	if nParts > 1 {
 		// This privilege should necessarily have NamespaceSet scope.
-		scopes := Privileges[parts[0]]
-
 		if !scopeContains(scopes, NamespaceSet) {
 			return false, fmt.Errorf(
 				"privilege %s cannot have namespace or set scope", privilege,

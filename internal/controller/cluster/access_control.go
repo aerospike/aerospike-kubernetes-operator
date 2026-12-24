@@ -281,11 +281,6 @@ func privilegeStringToAerospikePrivilege(privilegeStrings []string) (
 
 	for _, privilege := range privilegeStrings {
 		parts := strings.Split(privilege, ".")
-		if _, ok := asdbv1.Privileges[parts[0]]; !ok {
-			// First part of the privilege is not part of defined privileges.
-			return nil, fmt.Errorf("invalid privilege %s", privilege)
-		}
-
 		privilegeCode := parts[0]
 		namespaceName := ""
 		setName := ""
@@ -341,6 +336,12 @@ func privilegeStringToAerospikePrivilege(privilegeStrings []string) (
 
 		case "write-masked":
 			code = as.WriteMasked
+
+		case "backup-admin":
+			code = as.BackupAdmin
+
+		case "restore-admin":
+			code = as.RestoreAdmin
 
 		default:
 			return nil, fmt.Errorf("unknown privilege %s", privilegeCode)
@@ -403,6 +404,12 @@ func AerospikePrivilegeToPrivilegeString(aerospikePrivileges []as.Privilege) (
 
 		case as.WriteMasked:
 			buffer.WriteString("write-masked")
+
+		case as.BackupAdmin:
+			buffer.WriteString("backup-admin")
+
+		case as.RestoreAdmin:
+			buffer.WriteString("restore-admin")
 
 		default:
 			return nil, fmt.Errorf(

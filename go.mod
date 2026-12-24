@@ -4,7 +4,7 @@ go 1.26.12
 
 require (
 	github.com/aerospike/aerospike-backup-service/v3 v3.7.2-0.20261215133016-2dcc2024525e
-	github.com/aerospike/aerospike-client-go/v8 v8.10.0
+	github.com/aerospike/aerospike-client-go/v8 v8.11.0
 	github.com/aerospike/aerospike-management-lib v1.12.2-0.20261211053746-9002767dfdc7
 	github.com/asaskevich/govalidator v0.0.0-20210307081110-f21760c49a8d
 	github.com/deckarep/golang-set/v2 v2.9.0
