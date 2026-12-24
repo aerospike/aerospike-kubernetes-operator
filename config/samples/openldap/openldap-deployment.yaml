@@ -14,32 +14,57 @@ spec:
       labels:
         app.kubernetes.io/name: openldap
     spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+      initContainers:
+        # Load the users before slapd starts. Kubernetes can run this again in the same pod,
+        # for example after a node reboot, and slapadd fails if the users already exist.
+        # So clear the old data first. The image has no shell, so this uses Python.
+        - name: load-users
+          image: docker.io/cleanstart/openldap:2.7.2
+          imagePullPolicy: "Always"
+          command:
+            - python3
+            - -c
+            - |
+              import glob, os
+              for path in glob.glob("/data/*"):
+                  os.remove(path)
+              os.execvp("slapadd", ["slapadd", "-f", "/config/slapd.conf", "-l", "/config/users.ldif"])
+          volumeMounts:
+            - name: config
+              mountPath: /config
+            - name: data
+              mountPath: /data
       containers:
         - name: openldap
-          image: docker.io/bitnamilegacy/openldap:latest
+          image: docker.io/cleanstart/openldap:2.7.2
           imagePullPolicy: "Always"
-          env:
-            - name: LDAP_ADMIN_USERNAME
-              value: "admin"
-            - name: LDAP_ADMIN_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  key: adminpassword
-                  name: openldap
-            - name: LDAP_USERS
-              valueFrom:
-                secretKeyRef:
-                  key: users
-                  name: openldap
-            - name: LDAP_PASSWORDS
-              valueFrom:
-                secretKeyRef:
-                  key: passwords
-                  name: openldap
-            - name: LDAP_GROUP
-              # Hard coded to read-write for all users
-              # Should be configured per user for production
-              value: read-write
+          # slapd allocates memory for every file it may open, and some nodes set that
+          # limit to about a billion. prlimit lowers it so that slapd can start.
+          # -d keeps slapd in the foreground.
+          command:
+            - prlimit
+            - --nofile=1024
+            - slapd
+            - -f
+            - /config/slapd.conf
+            - -h
+            - ldap://:1389
+            - -d
+            - stats
           ports:
             - name: tcp-ldap
               containerPort: 1389
+          volumeMounts:
+            - name: config
+              mountPath: /config
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: config
+          secret:
+            secretName: openldap
+        - name: data
+          emptyDir: {}

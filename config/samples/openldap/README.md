@@ -1,6 +1,6 @@
 # OpenLDAP sample deployment
 
-This is an example OpenLDAP setup using bitnami LDAP container for demo purposes only.
+This is an example OpenLDAP setup using the `cleanstart/openldap` image, for demo purposes only.
 
 It launches a single node LDAP server with two users
 
@@ -11,10 +11,11 @@ These users are added to read-write group.
 
 ## Deploy OpenLDAP
 
-Create a secret listing sample users and passwords
+Create the secret with the OpenLDAP config and the sample users.
+To change the users or passwords, edit `openldap-secret.yaml` first.
 
 ```shell
-kubectl create secret generic openldap --from-literal=adminpassword=adminpassword --from-literal=users=user01,user02 --from-literal=passwords=password01,password02
+kubectl apply -f openldap-secret.yaml
 ```
 
 Deploy a single instance OpenLDAP server
@@ -80,5 +81,5 @@ kubectl delete -f openldap-deployment.yaml
 Delete the secret
 
 ```shell
-kubectl delete secret openldap
+kubectl delete -f openldap-secret.yaml
 ```
