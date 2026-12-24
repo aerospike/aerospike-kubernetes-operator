@@ -130,6 +130,51 @@ var _ = Describe(
 						)
 
 						It(
+							"Should manage a custom role with backup-admin and restore-admin privileges "+
+								"when backup-restore preview is enabled",
+							func() {
+								aerospikeConfigSpec, err := NewAerospikeConfSpec(latestImage)
+								Expect(err).ToNot(HaveOccurred())
+
+								aerospikeConfigSpec.ConfigureSecurity(true)
+
+								accessControl := &asdbv1.AerospikeAccessControlSpec{
+									Roles: []asdbv1.AerospikeRoleSpec{
+										{
+											Name:       "abs-backup-restore",
+											Privileges: []string{"backup-admin", "restore-admin"},
+										},
+									},
+									Users: []asdbv1.AerospikeUserSpec{
+										{
+											Name:       "admin",
+											SecretName: test.AuthSecretNameForUpdate,
+											Roles:      []string{"sys-admin", "user-admin"},
+										},
+										{
+											Name:       "absUser",
+											SecretName: test.AuthSecretNameForUpdate,
+											Roles:      []string{"abs-backup-restore", "backup-admin"},
+										},
+									},
+								}
+
+								aeroCluster := getAerospikeClusterSpecWithAccessControl(
+									clusterNamespacedName, accessControl, aerospikeConfigSpec,
+								)
+								aeroCluster.Spec.PreviewFeatures = []string{asdbv1.PreviewFeatureBackupRestore}
+
+								Expect(testAccessControlReconcile(aeroCluster, ctx)).To(Succeed())
+
+								By("Revoking restore-admin from the custom role")
+
+								aeroCluster.Spec.AerospikeAccessControl.Roles[0].Privileges = []string{"backup-admin"}
+
+								Expect(testAccessControlReconcile(aeroCluster, ctx)).To(Succeed())
+							},
+						)
+
+						It(
 							"SecurityDisable: should disable security in running cluster",
 							func() {
 								accessControl := &asdbv1.AerospikeAccessControlSpec{
@@ -969,7 +1014,7 @@ func validateRoles(
 	var currentRoleNames []string
 
 	for _, role := range asRoles {
-		if _, isPredefined := asdbv1.PredefinedRoles[role.Name]; !isPredefined {
+		if !asdbv1.IsPredefinedRole(role.Name, clusterSpec.PreviewFeatures) {
 			currentRoleNames = append(currentRoleNames, role.Name)
 		}
 	}
@@ -1002,18 +1047,16 @@ func validateRoles(
 
 	// Verify the privileges and whitelists are correct.
 	for _, asRole := range asRoles {
-		if _, isPredefined := asdbv1.PredefinedRoles[asRole.Name]; isPredefined {
+		if asdbv1.IsPredefinedRole(asRole.Name, clusterSpec.PreviewFeatures) {
 			continue
 		}
 
 		expectedRoleSpec := *getRole(accessControl.Roles, asRole.Name)
 		expectedPrivilegeNames := expectedRoleSpec.Privileges
 
-		var currentPrivilegeNames []string
-
-		for _, privilege := range asRole.Privileges {
-			temp, _ := aerospikecluster.AerospikePrivilegeToPrivilegeString([]as.Privilege{privilege})
-			currentPrivilegeNames = append(currentPrivilegeNames, temp[0])
+		currentPrivilegeNames, privErr := aerospikecluster.AerospikePrivilegeToPrivilegeString(asRole.Privileges)
+		if privErr != nil {
+			return fmt.Errorf("for role %s: %v", asRole.Name, privErr)
 		}
 
 		if len(currentPrivilegeNames) != len(expectedPrivilegeNames) {

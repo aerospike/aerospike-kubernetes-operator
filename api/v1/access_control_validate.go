@@ -52,9 +52,15 @@ var PredefinedRoles = map[string]struct{}{
 	"write-masked":   {},
 }
 
-// backupRestoreRoles are predefined roles, and global-only privileges of the same names, that the server has
-// only when started with --preview backup-restore.
+// backupRestoreRoles are predefined roles that the server has only when started with --preview backup-restore.
 var backupRestoreRoles = map[string]struct{}{
+	"backup-admin":  {},
+	"restore-admin": {},
+}
+
+// backupRestorePrivileges are global-only privileges that the server has only when started with
+// --preview backup-restore.
+var backupRestorePrivileges = map[string]struct{}{
 	"backup-admin":  {},
 	"restore-admin": {},
 }
@@ -312,7 +318,7 @@ func isPrivilegeValid(privilege string, nsNames sets.Set[string], previewFeature
 
 	scopes, ok := Privileges[parts[0]]
 	if !ok {
-		if _, isBackupRestore := backupRestoreRoles[parts[0]]; !isBackupRestore {
+		if _, isBackupRestore := backupRestorePrivileges[parts[0]]; !isBackupRestore {
 			return false, fmt.Errorf("invalid privilege %s", privilege)
 		}
 

@@ -1218,7 +1218,8 @@ var _ = Describe("AerospikeCluster access control validation (envtests)", func()
 
 		Context("spec.aerospikeAccessControl (backup-restore roles)", func() {
 			Context("positive", func() {
-				It("allows backup-admin and restore-admin roles and privileges when backup-restore preview is enabled",
+				It("allows backup-admin and restore-admin roles and privileges when backup-restore preview is enabled, "+
+					"and rejects removing the preview while a role holds them",
 					func() {
 						aeroCluster := testCluster.CreateDummyAerospikeCluster(clusterNamespacedName, 2)
 						aeroCluster.Spec.PreviewFeatures = []string{asdbv1.PreviewFeatureBackupRestore}
@@ -1229,6 +1230,19 @@ var _ = Describe("AerospikeCluster access control validation (envtests)", func()
 						}
 
 						Expect(envtests.K8sClient.Create(ctx, aeroCluster)).To(Succeed())
+
+						current := &asdbv1.AerospikeCluster{}
+						Expect(envtests.K8sClient.Get(ctx, clusterNamespacedName, current)).To(Succeed())
+
+						current.Spec.PreviewFeatures = nil
+
+						err := envtests.K8sClient.Update(ctx, current)
+						Expect(err).To(HaveOccurred())
+
+						envtests.NewStatusErrorMatcher().
+							WithMessageSubstrings(testutil.WebhookErrorPrefix, "abs-backup-restore", "needs",
+								asdbv1.PreviewFeatureBackupRestore).
+							Validate(err)
 					})
 
 				It("allows a custom role named backup-admin when backup-restore preview is disabled", func() {
