@@ -15,6 +15,7 @@ import (
 	"k8s.io/client-go/tools/record"
 
 	as "github.com/aerospike/aerospike-client-go/v8"
+	astypes "github.com/aerospike/aerospike-client-go/v8/types"
 	asdbv1 "github.com/aerospike/aerospike-kubernetes-operator/v4/api/v1"
 )
 
@@ -28,6 +29,9 @@ const (
 
 	// Error marker for role not found errors.
 	roleNotFoundErr = "Invalid role"
+
+	// noPassword is a special password. The server disables password login for a user that has it.
+	noPassword = "nopassword"
 )
 
 // AerospikeAdminCredentials to use for aerospike clients.
@@ -207,6 +211,8 @@ func (r *SingleClusterReconciler) reconcileUsers(
 	var adminUpdateCmd *aerospikeUserCreateUpdate
 
 	isFederal := asdbv1.IsFederal(r.aeroCluster.Spec.Image)
+	// The status image changes only when the upgrade completes, so this is true during a federal to enterprise upgrade.
+	wasFederal := asdbv1.IsFederal(r.aeroCluster.Status.Image)
 
 	for userName := range desired {
 		userSpec := desired[userName]
@@ -241,10 +247,9 @@ func (r *SingleClusterReconciler) reconcileUsers(
 
 			password = &pwd
 
-		case (!found || asdbv1.IsAuthModeInternal(currUserSpec.AuthMode)) &&
-			userSpec.AuthMode == asdbv1.AerospikeAuthModePKIOnly:
+		case needsPasswordDisabled(&userSpec, &currUserSpec, found, wasFederal):
 			// Enterprise with PKIOnly or transitioning to PKIOnly: set "nopassword" to disable password auth
-			pwd := "nopassword"
+			pwd := noPassword
 			password = &pwd
 		}
 
@@ -271,6 +276,23 @@ func (r *SingleClusterReconciler) reconcileUsers(
 	}
 
 	return nil
+}
+
+// needsPasswordDisabled returns true if password login must be disabled for a user on an Enterprise image.
+// This is needed for a PKIOnly user that can still have a password:
+//   - a new user
+//   - a user changing from Internal to PKIOnly
+//   - any user while the cluster moves from federal to enterprise. It is PKIOnly in status,
+//     but the server can still have a password for it.
+func needsPasswordDisabled(userSpec, currUserSpec *asdbv1.AerospikeUserSpec, found, wasFederal bool) bool {
+	return userSpec.AuthMode == asdbv1.AerospikeAuthModePKIOnly &&
+		(!found || wasFederal || asdbv1.IsAuthModeInternal(currUserSpec.AuthMode))
+}
+
+// isPasswordAlreadyDisabled returns true if changing the password to "nopassword" failed because the user
+// already has it. This happens when a reconcile is retried. The server allows no password change for such a user.
+func isPasswordAlreadyDisabled(password string, err as.Error) bool {
+	return password == noPassword && err != nil && err.Matches(astypes.FORBIDDEN_PASSWORD)
 }
 
 // privilegeStringToAerospikePrivilege converts privilegeString to an Aerospike privilege.
@@ -736,7 +758,7 @@ func (userCreate aerospikeUserCreateUpdate) updateUser(
 
 		if err := client.ChangePassword(
 			adminPolicy, userCreate.name, *userCreate.password,
-		); err != nil {
+		); err != nil && !isPasswordAlreadyDisabled(*userCreate.password, err) {
 			return fmt.Errorf(
 				"update password for user %s: %w", userCreate.name, err,
 			)
