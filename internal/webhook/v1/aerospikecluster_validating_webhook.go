@@ -254,6 +254,10 @@ func (acv *AerospikeClusterCustomValidator) ValidateUpdate(_ context.Context,
 		return warnings, err
 	}
 
+	if err := validateFederalUpgradeInProgress(&aerospikeCluster.Spec, oldObject.Status.Image); err != nil {
+		return warnings, err
+	}
+
 	if err := validateVersionChange(oldObject, aerospikeCluster); err != nil {
 		return warnings, err
 	}
@@ -703,6 +707,21 @@ func validateFederalToEnterpriseUpdate(newSpec *asdbv1.AerospikeClusterSpec) err
 	if !asdbv1.IsFIPSEnforced(newSpec) {
 		return fmt.Errorf(
 			"federal to enterprise edition upgrade is allowed only in FIPS mode: set service.%s to true",
+			asdbv1.ConfKeyEnforceFIPS,
+		)
+	}
+
+	return nil
+}
+
+// validateFederalUpgradeInProgress keeps service.enforce-fips true until a federal to enterprise upgrade completes.
+// Users created on a federal image still have a password, which works once the server is not in FIPS mode.
+// The operator disables password login for them during the upgrade.
+// The status image stays federal until the upgrade completes. Going back to federal is still allowed.
+func validateFederalUpgradeInProgress(newSpec *asdbv1.AerospikeClusterSpec, statusImage string) error {
+	if asdbv1.IsFederal(statusImage) && asdbv1.IsEnterprise(newSpec.Image) && !asdbv1.IsFIPSEnforced(newSpec) {
+		return fmt.Errorf(
+			"service.%s must stay true until the federal to enterprise edition upgrade completes",
 			asdbv1.ConfKeyEnforceFIPS,
 		)
 	}
