@@ -567,10 +567,11 @@ func validate(aslog logr.Logger, cluster *asdbv1.AerospikeCluster) (admission.Wa
 		return warnings, err
 	}
 
+	// Federal images always run in FIPS mode and have no enforce-fips setting.
+	fips := asdbv1.IsFederal(cluster.Spec.Image) || asdbv1.IsFIPSEnforced(&cluster.Spec)
+
 	// Racks can't override network, so the cluster config is enough.
-	warns, err = validation.ValidateTLSProtocolsMode(
-		asdbv1.IsFIPSEnforced(&cluster.Spec), cluster.Spec.AerospikeConfig.Value,
-	)
+	warns, err = validation.ValidateTLSProtocolsMode(fips, cluster.Spec.AerospikeConfig.Value)
 	warnings = append(warnings, warns...)
 
 	if err != nil {

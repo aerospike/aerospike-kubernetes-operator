@@ -51,6 +51,16 @@ func newTLSProtocolsCluster(nsName types.NamespacedName, protocols string, fips 
 	return aeroCluster
 }
 
+// newFederalTLSProtocolsCluster returns a PKIOnly cluster on the federal image, with the given protocols.
+func newFederalTLSProtocolsCluster(nsName types.NamespacedName, protocols string) *asdbv1.AerospikeCluster {
+	aeroCluster := testCluster.CreatePKIAuthEnabledCluster(nsName, 2)
+	aeroCluster.Spec.Image = testutil.LatestFederalImage
+
+	setTLSProtocols(aeroCluster.Spec.AerospikeConfig, protocols)
+
+	return aeroCluster
+}
+
 // setTLSProtocols sets protocols on the first tls block of conf, or removes it for the default.
 func setTLSProtocols(conf *asdbv1.AerospikeConfigSpec, protocols string) {
 	network := conf.Value[asdbv1.ConfKeyNetwork].(map[string]interface{})
@@ -197,6 +207,67 @@ var _ = Describe("TLS protocols webhook validation", func() {
 		Entry("FIPS rejects TLSv1.2 to TLSv1.1", true, "TLSv1.2", "TLSv1.1",
 			"leave none that FIPS mode allows"),
 	)
+
+	// Federal images always run in FIPS mode and have no enforce-fips setting.
+	// The federal server starts with TLSv1.1 only, but no TLS handshake works.
+	Context("with a federal image", func() {
+		const (
+			fipsErr  = "leave none that FIPS mode allows"
+			fipsWarn = "TLSv1 and TLSv1.1 are ignored in FIPS mode"
+		)
+
+		DescribeTable("rejects protocols on create",
+			func(protocols string) {
+				err := envtests.K8sClient.Create(ctx, newFederalTLSProtocolsCluster(nsName, protocols))
+				Expect(err).To(HaveOccurred())
+				envtests.NewStatusErrorMatcher().
+					WithMessageSubstrings(testutil.WebhookErrorPrefix, fipsErr).
+					Validate(err)
+			},
+			Entry("TLSv1.1 only", "TLSv1.1"),
+			Entry("TLSv1 and TLSv1.1", "TLSv1,+TLSv1.1"),
+		)
+
+		DescribeTable("accepts protocols on create",
+			func(protocols string, wantWarn bool) {
+				envtests.GlobalWarnings.Reset()
+
+				aeroCluster := newFederalTLSProtocolsCluster(nsName, protocols)
+				Expect(envtests.WarningK8sClient.Create(ctx, aeroCluster)).To(Succeed())
+
+				warning := ContainElement(ContainSubstring(fipsWarn))
+				if wantWarn {
+					Expect(envtests.GlobalWarnings.Warnings).To(warning)
+				} else {
+					Expect(envtests.GlobalWarnings.Warnings).NotTo(warning)
+				}
+			},
+			Entry("the default, without a warning", tlsProtocolsA, false),
+			Entry("TLSv1.2, without a warning", "TLSv1.2", false),
+			Entry("TLSv1.1 with TLSv1.2, with a warning", "TLSv1.1,+TLSv1.2", true),
+			Entry("all, with a warning", "all", true),
+		)
+
+		// Both old values share TLS 1.1 with the new one, so the shared version check alone allows the update.
+		DescribeTable("rejects an update to TLSv1.1 only",
+			func(oldSpec string) {
+				Expect(envtests.K8sClient.Create(ctx, newFederalTLSProtocolsCluster(nsName, oldSpec))).To(Succeed())
+
+				current, err := testCluster.GetCluster(envtests.K8sClient, ctx, nsName)
+				Expect(err).ToNot(HaveOccurred())
+
+				setTLSProtocols(current.Spec.AerospikeConfig, "TLSv1.1")
+
+				err = envtests.K8sClient.Update(ctx, current)
+				Expect(err).To(HaveOccurred())
+				envtests.NewStatusErrorMatcher().
+					WithMessageSubstrings(testutil.WebhookErrorPrefix, fipsErr).
+					Validate(err)
+			},
+			Entry("from all", "all"),
+			Entry("from TLSv1.1 with TLSv1.2", "TLSv1.1,+TLSv1.2"),
+		)
+	})
 
 	// updateTLSProtocols returns a table body. The cluster is created with oldSpec, status is set to applied
 	// (the value nodes last ran), and the spec is then updated to newSpec.
