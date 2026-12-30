@@ -117,8 +117,8 @@ func validateTLSProtocols(conf map[string]interface{}) error {
 	return nil
 }
 
-// ValidateTLSProtocolsMode checks protocols values in FIPS mode. Set fips when service.enforce-fips is true;
-// without it, nothing is checked.
+// ValidateTLSProtocolsMode checks protocols values in FIPS mode. Set fips for a federal image, or when
+// service.enforce-fips is true; without it, nothing is checked.
 //
 // FIPS mode ignores TLSv1 and TLSv1.1:
 //   - "TLSv1.1" is an error, as no version is left.

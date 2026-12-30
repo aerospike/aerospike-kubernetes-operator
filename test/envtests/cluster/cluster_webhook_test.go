@@ -2929,6 +2929,64 @@ var _ = Describe("AerospikeCluster validation", func() {
 				Entry("federal, enforce-fips turned on", federalImage, false, federalImage, true,
 					"Additional property enforce-fips is not allowed"),
 			)
+
+			Context("while a federal to enterprise upgrade is in progress", func() {
+				const inProgressErr = "service.enforce-fips must stay true until the federal to enterprise " +
+					"edition upgrade completes"
+
+				// setStatusImage sets the image the operator last completed a rollout with.
+				setStatusImage := func(aeroCluster *asdbv1.AerospikeCluster, image string) {
+					GinkgoHelper()
+
+					aeroCluster.Status.Image = image
+					Expect(envtests.K8sClient.Status().Update(ctx, aeroCluster)).To(Succeed())
+				}
+
+				// startUpgrade returns a cluster with the UBI image in spec and the federal image in status.
+				startUpgrade := func() *asdbv1.AerospikeCluster {
+					GinkgoHelper()
+
+					current := createCluster(federalImage, false)
+					setStatusImage(current, federalImage)
+
+					setSpec(current, ubiImage, true)
+					Expect(envtests.K8sClient.Update(ctx, current)).To(Succeed())
+
+					return current
+				}
+
+				It("rejects turning off enforce-fips, and allows it once the upgrade completes", func() {
+					current := startUpgrade()
+
+					setSpec(current, ubiImage, false)
+					err := envtests.K8sClient.Update(ctx, current)
+					Expect(err).To(HaveOccurred())
+					envtests.NewStatusErrorMatcher().
+						WithMessageSubstrings(testutil.WebhookErrorPrefix, inProgressErr).
+						Validate(err)
+
+					current, err = testCluster.GetCluster(envtests.K8sClient, ctx, updateValidationClusterNamespacedName)
+					Expect(err).ToNot(HaveOccurred())
+					setStatusImage(current, ubiImage)
+
+					setSpec(current, ubiImage, false)
+					Expect(envtests.K8sClient.Update(ctx, current)).To(Succeed())
+				})
+
+				It("allows going back to federal", func() {
+					current := startUpgrade()
+
+					setSpec(current, federalImage, false)
+					Expect(envtests.K8sClient.Update(ctx, current)).To(Succeed())
+				})
+
+				It("allows other changes while enforce-fips is true", func() {
+					current := startUpgrade()
+
+					current.Spec.Size = 3
+					Expect(envtests.K8sClient.Update(ctx, current)).To(Succeed())
+				})
+			})
 		})
 
 		Context("spec.size", func() {
