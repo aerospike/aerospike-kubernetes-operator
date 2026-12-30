@@ -756,15 +756,20 @@ func (userCreate aerospikeUserCreateUpdate) updateUser(
 	if userCreate.password != nil {
 		logger.Info("Updating password for user", "username", userCreate.name)
 
-		if err := client.ChangePassword(
+		err := client.ChangePassword(
 			adminPolicy, userCreate.name, *userCreate.password,
-		); err != nil && !isPasswordAlreadyDisabled(*userCreate.password, err) {
+		)
+
+		switch {
+		case err == nil:
+			logger.Info("Updated password for user", "username", userCreate.name)
+		case isPasswordAlreadyDisabled(*userCreate.password, err):
+			logger.Info("Password login is already disabled for user", "username", userCreate.name)
+		default:
 			return fmt.Errorf(
 				"update password for user %s: %w", userCreate.name, err,
 			)
 		}
-
-		logger.Info("Updated password for user", "username", userCreate.name)
 	}
 
 	// Find the roles to grant and revoke.
