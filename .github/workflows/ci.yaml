@@ -191,7 +191,7 @@ jobs:
           echo "tag=$tag" | tee -a "$GITHUB_OUTPUT"
 
       - name: Set up JFrog CLI
-        uses: step-security/setup-jfrog-cli@453e4a43a6e023dbc5733d425c652429c529bcd4 # v5.3.5
+        uses: step-security/setup-jfrog-cli@f39f42b2f189476a93c418476bd217fd958a63da # v5.3.7
         with:
           oidc-provider-name: gh-aerospike
           oidc-audience: aerospike

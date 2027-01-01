@@ -116,7 +116,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up JFrog CLI
-        uses: step-security/setup-jfrog-cli@453e4a43a6e023dbc5733d425c652429c529bcd4 # v5.3.5
+        uses: step-security/setup-jfrog-cli@f39f42b2f189476a93c418476bd217fd958a63da # v5.3.7
         with:
           oidc-provider-name: gh-aerospike
           oidc-audience: aerospike
@@ -216,7 +216,7 @@ jobs:
           cp bundle.Dockerfile ci-olm/
 
       - name: Set up JFrog CLI
-        uses: step-security/setup-jfrog-cli@453e4a43a6e023dbc5733d425c652429c529bcd4 # v5.3.5
+        uses: step-security/setup-jfrog-cli@f39f42b2f189476a93c418476bd217fd958a63da # v5.3.7
         with:
           oidc-provider-name: gh-aerospike
           oidc-audience: aerospike
@@ -308,7 +308,7 @@ jobs:
 
       - name: Set up JFrog CLI
         id: jf
-        uses: step-security/setup-jfrog-cli@453e4a43a6e023dbc5733d425c652429c529bcd4 # v5.3.5
+        uses: step-security/setup-jfrog-cli@f39f42b2f189476a93c418476bd217fd958a63da # v5.3.7
         with:
           oidc-provider-name: gh-aerospike
           oidc-audience: aerospike
