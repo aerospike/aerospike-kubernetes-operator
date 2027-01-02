@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 
@@ -198,5 +199,30 @@ func TestNextRevisionScaleStepScaleDownFirstMatchesMaster(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestRevisionRackMigrated(t *testing.T) {
+	sts := func(replicas int32) *appsv1.StatefulSet {
+		return &appsv1.StatefulSet{Spec: appsv1.StatefulSetSpec{Replicas: ptr.To(replicas)}}
+	}
+
+	tests := []struct {
+		oldSts *appsv1.StatefulSet
+		newSts *appsv1.StatefulSet
+		name   string
+		want   bool
+	}{
+		{name: "old gone and new at target", oldSts: nil, newSts: sts(3), want: true},
+		{name: "old gone, new below target (old deleted by hand)", oldSts: nil, newSts: sts(1), want: false},
+		{name: "old drained but not deleted yet", oldSts: sts(0), newSts: sts(3), want: false},
+		{name: "migration in flight", oldSts: sts(2), newSts: sts(1), want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rack := &revisionRack{newRack: &RackState{Size: 3}, oldSts: tt.oldSts, newSts: tt.newSts}
+			require.Equal(t, tt.want, rack.migrated())
+		})
 	}
 }

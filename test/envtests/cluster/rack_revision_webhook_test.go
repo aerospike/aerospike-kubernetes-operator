@@ -338,6 +338,24 @@ var _ = Describe("Rack revision webhook validation", func() {
 	Context("Update validation", func() {
 		Context("spec.rackConfig (rack revision)", func() {
 			Context("negative", func() {
+				It("rejects a rack revision change along with an on-demand operation", func() {
+					cName = uniqueNamespacedName("rackrev-operation")
+					Expect(envtests.K8sClient.Create(
+						ctx, revisionUpdateCluster(cName, &revisionUpdateCase{size: 4, racks: 2, rf: 2}),
+					)).To(Succeed())
+					seedClusterStatusFromSpec(ctx, cName)
+
+					current, err := testCluster.GetCluster(envtests.K8sClient, ctx, cName)
+					Expect(err).ToNot(HaveOccurred())
+
+					current.Spec.Operations = []asdbv1.OperationSpec{{Kind: asdbv1.OperationPodRestart, ID: "1"}}
+					current.Spec.RackConfig.Racks[0].Revision = newRackRevision
+					expectWebhookResult(
+						envtests.K8sClient.Update(ctx, current),
+						[]string{"cannot change Spec.Operations along with rack revision change"},
+					)
+				})
+
 				It("rejects changes in rack Storage without changing rack Revision", func() {
 					aeroCluster := testCluster.CreateDummyAerospikeCluster(clusterNamespacedName, 2)
 					rackSt := aeroCluster.Spec.Storage.DeepCopy()

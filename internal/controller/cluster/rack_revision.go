@@ -51,9 +51,13 @@ func (r *SingleClusterReconciler) reconcileRevisionChangedRack(
 	}
 
 	// The rack reaches its target by alternating scale-up of the new revision StatefulSet with scale-down
-	// of the old one over many reconcile passes.
-	if err := r.setRevisionRollingOutCondition(ctx, rack); err != nil {
-		return common.ReconcileError(err)
+	// of the old one over many reconcile passes. A finished rack stays revision-changed until status is
+	// written at the end of the reconcile, so it is skipped here: otherwise every pass would first
+	// report it as migrating, then overwrite that with the rack that is actually migrating.
+	if !rack.migrated() {
+		if err := r.setRevisionRollingOutCondition(ctx, rack); err != nil {
+			return common.ReconcileError(err)
+		}
 	}
 
 	if handled, res := r.finishRevisionRack(ctx, rack, ignorablePodNames); handled {
@@ -98,6 +102,12 @@ func (rr *revisionRack) oldReplicas() int32 {
 }
 
 func (rr *revisionRack) newReplicas() int32 { return ptr.Deref(rr.newSts.Spec.Replicas, 0) }
+
+// migrated reports whether the rack's revision change is finished: the old StatefulSet is
+// gone and the new one is at its target size.
+func (rr *revisionRack) migrated() bool {
+	return rr.oldSts == nil && rr.newReplicas() == rr.newRack.Size
+}
 
 // loadRevisionRack reads both StatefulSets of a revision-changed rack and creates the new
 // one if missing. A missing old StatefulSet is left nil (zero old pods).

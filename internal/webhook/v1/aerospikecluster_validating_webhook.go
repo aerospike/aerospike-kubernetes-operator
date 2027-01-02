@@ -3348,8 +3348,10 @@ func validateOperationUpdate(oldSpec, newSpec *asdbv1.AerospikeClusterSpec,
 	// Don't allow any on-demand operation along with these cluster change:
 	// 1- scale up
 	// 2- racks added or removed
-	// 3- image update
-	// New pods won't be available for operation
+	// 3- rack revision change, including one still in flight
+	// 4- image update
+	// New pods won't be available for operation. A revision change also drains the old pods
+	// instead of restarting them, so an operation on them would never run.
 	if !reflect.DeepEqual(newSpec.Operations, status.Operations) {
 		switch {
 		case newSpec.Size > status.Size:
@@ -3357,6 +3359,8 @@ func validateOperationUpdate(oldSpec, newSpec *asdbv1.AerospikeClusterSpec,
 		case len(newSpec.RackConfig.Racks) != len(status.RackConfig.Racks) ||
 			len(newSpec.RackConfig.Racks) != len(oldSpec.RackConfig.Racks):
 			return fmt.Errorf("cannot change Spec.Operations along with rack addition/removal")
+		case hasRackRevisionChange(status.RackConfig.Racks, oldSpec.RackConfig.Racks, newSpec.RackConfig.Racks):
+			return fmt.Errorf("cannot change Spec.Operations along with rack revision change")
 		case newSpec.Image != status.Image || newSpec.Image != oldSpec.Image:
 			return fmt.Errorf("cannot change Spec.Operations along with image update")
 		}
