@@ -130,7 +130,14 @@ func (r *SingleClusterReconciler) waitForMultipleNodesSafeStopReady(
 		preStabilityMFD = migrateFillDelay
 	}
 
-	if res := r.setMigrateFillDelay(ctx, policy, preStabilityMFD, ignorablePodNames, allHostConns, false); !res.IsSuccess {
+	// A rack revision change creates pods between scale-down steps. They start with the configured
+	// MFD, which DynamicMigrateFillDelay doesn't show, so zero every node on each step. Checked for
+	// any rack, because a new pod in one rack also delays migrations for the others.
+	force := drainBeforeStability && r.computedState.revisionChangedRackIDs.Len() > 0
+
+	if res := r.setMigrateFillDelay(
+		ctx, policy, preStabilityMFD, ignorablePodNames, allHostConns, force,
+	); !res.IsSuccess {
 		return res
 	}
 
@@ -477,6 +484,8 @@ func hostID(hostName string, hostPort int) string {
 // Set force=true to bypass this guard; use it in safety-net / revert paths to protect against
 // the rare case where the previous status patch failed and the shadow value is stale while the
 // live cluster is still at the old override value.
+// It is also needed when pods were created after the last call (rack revision change): they run
+// with the configured value, not the recorded one.
 func (r *SingleClusterReconciler) setMigrateFillDelay(
 	ctx context.Context,
 	policy *as.ClientPolicy,

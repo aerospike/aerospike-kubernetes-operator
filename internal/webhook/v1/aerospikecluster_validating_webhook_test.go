@@ -393,3 +393,69 @@ func TestValidateImageEdition(t *testing.T) {
 		})
 	}
 }
+
+// TestValidateOperationUpdateWithRackRevisionChange checks that an unfinished on-demand
+// operation and a rack revision change can't overlap, whichever of the two comes first.
+func TestValidateOperationUpdateWithRackRevisionChange(t *testing.T) {
+	const notAllowed = "cannot change Spec.Operations along with rack revision change"
+
+	operations := []asdbv1.OperationSpec{{Kind: asdbv1.OperationPodRestart, ID: "1"}}
+	v1, v2 := []string{"v1", "v1"}, []string{"v2", "v1"}
+
+	tests := []struct {
+		name             string
+		wantErr          string
+		oldRevisions     []string
+		newRevisions     []string
+		oldOperations    []asdbv1.OperationSpec
+		newOperations    []asdbv1.OperationSpec
+		statusOperations []asdbv1.OperationSpec
+	}{
+		{
+			name: "both in one update", oldRevisions: v1, newRevisions: v2,
+			newOperations: operations, wantErr: notAllowed,
+		},
+		{
+			name: "operation while a revision change is in flight", oldRevisions: v2, newRevisions: v2,
+			newOperations: operations, wantErr: notAllowed,
+		},
+		{
+			name: "revision change while an operation is pending", oldRevisions: v1, newRevisions: v2,
+			oldOperations: operations, newOperations: operations, wantErr: notAllowed,
+		},
+		{
+			name: "revision change with a finished operation left in spec", oldRevisions: v1, newRevisions: v2,
+			oldOperations: operations, newOperations: operations, statusOperations: operations,
+		},
+		{name: "revision change without an operation", oldRevisions: v1, newRevisions: v2},
+		{
+			name: "operation without a revision change", oldRevisions: v1, newRevisions: v1,
+			newOperations: operations,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			oldObj := rackRevisionCluster(4, test.oldRevisions, nil, nil)
+			oldObj.Spec.Operations = test.oldOperations
+
+			// The last reconciled state is always v1, so v2 in the old spec is a change in flight.
+			newObj := withStatusRevisions(rackRevisionCluster(4, test.newRevisions, nil, nil), v1)
+			newObj.Spec.Operations = test.newOperations
+			newObj.Status.Operations = test.statusOperations
+
+			err := validateOperationUpdate(&oldObj.Spec, &newObj.Spec, &newObj.Status)
+			if test.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+
+				return
+			}
+
+			if err == nil || !strings.Contains(err.Error(), test.wantErr) {
+				t.Fatalf("got %v, want an error containing %q", err, test.wantErr)
+			}
+		})
+	}
+}

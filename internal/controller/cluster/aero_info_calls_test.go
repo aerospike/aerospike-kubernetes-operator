@@ -19,7 +19,9 @@ package cluster
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -30,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	asdbv1 "github.com/aerospike/aerospike-kubernetes-operator/v4/api/v1"
+	"github.com/aerospike/aerospike-kubernetes-operator/v4/pkg/utils"
 	"github.com/aerospike/aerospike-management-lib/deployment"
 )
 
@@ -122,6 +125,61 @@ func TestNewPodsHostConnWithOption(t *testing.T) {
 			if len(conns) != tt.wantConns {
 				t.Errorf("expected %d connections, got %d", tt.wantConns, len(conns))
 			}
+		})
+	}
+}
+
+// TestWaitForMultipleNodesSafeStopReadyZeroesMFD checks when migrate-fill-delay is sent to the
+// nodes although DynamicMigrateFillDelay already holds the wanted value. No server listens on the
+// pod's port, so the first info call fails and its error tells which call it was.
+func TestWaitForMultipleNodesSafeStopReadyZeroesMFD(t *testing.T) {
+	const setMFDCmd = "migrate-fill-delay=0"
+
+	tests := []struct {
+		revisionChanged sets.Set[int]
+		name            string
+		drain           bool
+		wantSent        bool
+	}{
+		{
+			name:            "drain during a revision change sends it again",
+			revisionChanged: sets.New(2),
+			drain:           true,
+			wantSent:        true,
+		},
+		{
+			name:  "drain without a revision change is skipped",
+			drain: true,
+		},
+		{
+			name:            "no drain during a revision change is skipped",
+			revisionChanged: sets.New(2),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// The bubble's fake clock skips the sleep before the stability check.
+			synctest.Test(t, func(t *testing.T) {
+				aeroCluster := newTestAerospikeCluster(namespace, clusterName)
+				network := aeroCluster.Spec.AerospikeConfig.Value[asdbv1.ConfKeyNetwork].(map[string]interface{})
+				network[asdbv1.ConfKeyNetworkService].(map[string]interface{})[asdbv1.ConfKeyPort] = float64(1)
+
+				pod := runningPod(clusterName+"-1-0", serverContainer(true))
+				pod.Namespace = namespace
+				pod.Labels = utils.LabelsForAerospikeCluster(clusterName)
+				pod.Status.PodIP = "127.0.0.1"
+
+				r := newTestReconciler(t, aeroCluster, &interceptor.Funcs{}, pod)
+				r.computedState.revisionChangedRackIDs = tt.revisionChanged
+
+				res := r.waitForMultipleNodesSafeStopReady(
+					t.Context(), []*corev1.Pod{pod}, sets.New[string](), 0, tt.drain,
+				)
+
+				require.Error(t, res.Err)
+				require.Equal(t, tt.wantSent, strings.Contains(res.Err.Error(), setMFDCmd))
+			})
 		})
 	}
 }
